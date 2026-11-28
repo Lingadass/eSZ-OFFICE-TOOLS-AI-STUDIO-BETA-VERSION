@@ -8,8 +8,6 @@ import {DEFAULT_DOC_LAYOUT, type DocPageLayout} from './docsTypes';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests/fixtures');
 const CALIBRI_FIXTURE = path.join(FIXTURES_DIR, 'calibri-sample.docx');
-const AIML_FIXTURE = path.join(FIXTURES_DIR, 'AIML.docx');
-const hasAimlFixture = fs.existsSync(AIML_FIXTURE);
 
 function readArrayBuffer(filePath: string): ArrayBuffer {
   const buf = fs.readFileSync(filePath);
@@ -415,17 +413,121 @@ describe('Step 3: High-fidelity OOXML Edit Import & Round-Trip Export', () => {
     expect(tnrReimport.stats.images).toBe(1);
   });
 
-  describe.skipIf(!hasAimlFixture)('AIML.docx Edit-Mode Import Fixture', () => {
-    it('imports AIML.docx preserving Times New Roman 10pt, black page border, 6-column table, logo, and non-duplicated rounded box', async () => {
-      const ab = readArrayBuffer(AIML_FIXTURE);
+  describe('Synthetic AIML-Style Edit-Mode Import Fixture', () => {
+    it('imports synthetic OOXML preserving Times New Roman 10pt, black page border, 6-column table, logo, and non-duplicated rounded box', async () => {
+      const pngBytes = Uint8Array.from(Buffer.from(TINY_PNG_BASE64, 'base64'));
+      const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:docDefaults>
+    <w:rPrDefault>
+      <w:rPr>
+        <w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>
+        <w:sz w:val="20"/>
+        <w:color w:val="000000"/>
+      </w:rPr>
+    </w:rPrDefault>
+  </w:docDefaults>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+</w:styles>`;
+
+      const relsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>
+</Relationships>`;
+
+      const documentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document
+  xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+  xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+  xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:body>
+    <w:p>
+      <w:pPr><w:jc w:val="center"/></w:pPr>
+      <w:r>
+        <w:drawing>
+          <wp:inline>
+            <wp:extent cx="914400" cy="914400"/>
+            <wp:docPr id="1" name="Dept Logo"/>
+            <a:graphic>
+              <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+                <pic:pic><pic:blipFill><a:blip r:embed="rIdLogo"/></pic:blipFill></pic:pic>
+              </a:graphicData>
+            </a:graphic>
+          </wp:inline>
+        </w:drawing>
+      </w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <mc:AlternateContent>
+          <mc:Choice Requires="wps">
+            <w:drawing>
+              <wp:inline>
+                <wp:extent cx="2743200" cy="685800"/>
+                <a:graphic>
+                  <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+                    <wps:wsp>
+                      <wps:spPr><a:prstGeom prst="roundRect"/></wps:spPr>
+                      <wps:txbx>
+                        <w:txbxContent>
+                          <w:p><w:r><w:t>LAB RECORD</w:t></w:r></w:p>
+                        </w:txbxContent>
+                      </wps:txbx>
+                    </wps:wsp>
+                  </a:graphicData>
+                </a:graphic>
+              </wp:inline>
+            </w:drawing>
+          </mc:Choice>
+          <mc:Fallback>
+            <w:pict><w:txbxContent><w:p><w:r><w:t>FALLBACK_DUPLICATE_TEXT</w:t></w:r></w:p></w:txbxContent></w:pict>
+          </mc:Fallback>
+        </mc:AlternateContent>
+      </w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>S.NO</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>DATE</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>NAME</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>REGISTER</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>MARKS</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>SIGN</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:sectPr>
+      <w:pgSz w:w="11906" w:h="16838"/>
+      <w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>
+      <w:pgBorders w:offsetFrom="page">
+        <w:top w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+        <w:left w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+        <w:bottom w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+        <w:right w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+      </w:pgBorders>
+    </w:sectPr>
+  </w:body>
+</w:document>`;
+
+      const ab = await buildSyntheticDocx({
+        'word/styles.xml': stylesXml,
+        'word/document.xml': documentXml,
+        'word/_rels/document.xml.rels': relsXml,
+        'word/media/logo.png': pngBytes,
+      });
       const res = await importDocxToHtml(ab);
       expect(res.layoutPatch.docDefaultFont).toBe('Times New Roman');
       expect(res.layoutPatch.docDefaultFontSizePt).toBe(10);
       expect(res.layoutPatch.pageBorderConfig).toBeTruthy();
+      expect(res.layoutPatch.pageBorderConfig?.top?.color).toBe('#000000');
       expect(res.stats.tables).toBeGreaterThanOrEqual(1);
       expect(res.stats.images).toBeGreaterThanOrEqual(1);
       expect(res.html).toContain('NAME');
       expect(res.html).toContain('REGISTER');
+      expect(res.html).not.toContain('FALLBACK_DUPLICATE_TEXT');
     });
   });
 

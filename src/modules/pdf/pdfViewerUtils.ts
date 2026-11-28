@@ -197,10 +197,16 @@ export async function extractPdfOutline(
 /**
  * Extracts raw page dimensions and rotation from a PDFPageProxy without parsing content streams.
  */
-export function getPageBaseSizeFromProxy(page: Pick<PDFPageProxy, 'view' | 'rotate'>): PdfPageBaseSize {
+export function getPageBaseSizeFromProxy(
+  page: Pick<PDFPageProxy, 'view' | 'rotate'> & {userUnit?: number},
+): PdfPageBaseSize {
   const view = Array.isArray(page.view) && page.view.length >= 4 ? page.view : [0, 0, 595, 842];
-  const width = Math.max(1, Math.abs(view[2] - view[0]));
-  const height = Math.max(1, Math.abs(view[3] - view[1]));
+  const userUnit =
+    typeof page.userUnit === 'number' && Number.isFinite(page.userUnit) && page.userUnit > 0
+      ? page.userUnit
+      : 1;
+  const width = Math.max(1, Math.abs(view[2] - view[0]) * userUnit);
+  const height = Math.max(1, Math.abs(view[3] - view[1]) * userUnit);
   const rotate = normalizeRotation(page.rotate || 0);
   return {width, height, rotate};
 }

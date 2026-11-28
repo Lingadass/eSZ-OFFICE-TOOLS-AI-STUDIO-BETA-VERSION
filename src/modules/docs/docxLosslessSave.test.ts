@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import {PDFDocument} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
+import {htmlToPdfBytes} from './docsPure';
 import {DEFAULT_DOC_LAYOUT, type DocPageLayout} from './docsTypes';
 import {exportHtmlToDocxBytes} from './docxExport';
 import {importDocxToHtml} from './docxImport';
@@ -11,8 +13,6 @@ import {patchOriginalDocxPackage} from './docxLosslessSave';
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, '../../../tests/fixtures');
 const CALIBRI_FIXTURE_PATH = path.join(FIXTURES_DIR, 'calibri-sample.docx');
-const VELAVAN_FIXTURE_PATH = path.join(FIXTURES_DIR, 'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.docx');
-const hasVelavanFixture = fs.existsSync(VELAVAN_FIXTURE_PATH);
 
 function hasCommand(cmd: string): boolean {
   try {
@@ -351,92 +351,106 @@ describe('Step C — Lossless .docx save', () => {
     expect(patchRes!.stats.sectPrPreservedVerbatim).toBe(true);
   });
 
-  describe.skipIf(!hasVelavanFixture)(
-    'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.docx Step C round-trip',
-    () => {
-      it('round-trips VELAVAN original with zero regenerated blocks and identical auxiliary parts', async () => {
-        const rawBuf = fs.readFileSync(VELAVAN_FIXTURE_PATH);
-        const origAb = toArrayBuffer(rawBuf);
-        const origZip = await JSZip.loadAsync(origAb);
+  describe('Synthetic two-page front-page Step C round-trip', () => {
+    it('round-trips synthetic front-page package with zero regenerated blocks and identical auxiliary parts', async () => {
+      const {buffer: origAb} = await buildVelavanStylePackage();
+      const origZip = await JSZip.loadAsync(origAb);
 
-        const imported = await importDocxToHtml(origAb);
-        const layout: DocPageLayout = {...DEFAULT_DOC_LAYOUT, ...imported.layoutPatch};
+      const imported = await importDocxToHtml(origAb);
+      const layout: DocPageLayout = {...DEFAULT_DOC_LAYOUT, ...imported.layoutPatch};
 
-        const patchRes = await patchOriginalDocxPackage(imported.html, layout, [], origAb);
-        expect(patchRes).not.toBeNull();
-        expect(patchRes!.stats.generatedBlocks).toBe(0);
-        expect(patchRes!.stats.sectPrPreservedVerbatim).toBe(true);
+      const patchRes = await patchOriginalDocxPackage(imported.html, layout, [], origAb);
+      expect(patchRes).not.toBeNull();
+      expect(patchRes!.stats.generatedBlocks).toBe(0);
+      expect(patchRes!.stats.sectPrPreservedVerbatim).toBe(true);
 
-        const savedZip = await JSZip.loadAsync(patchRes!.bytes);
-        for (const p of Object.keys(origZip.files)) {
-          if (p === 'word/document.xml' || origZip.files[p].dir) continue;
-          const origData = await origZip.file(p)?.async('uint8array');
-          const savedData = await savedZip.file(p)?.async('uint8array');
-          expect(savedData).toEqual(origData);
-        }
-      });
+      const savedZip = await JSZip.loadAsync(patchRes!.bytes);
+      for (const p of Object.keys(origZip.files)) {
+        if (p === 'word/document.xml' || origZip.files[p].dir) continue;
+        const origData = await origZip.file(p)?.async('uint8array');
+        const savedData = await savedZip.file(p)?.async('uint8array');
+        expect(savedData).toEqual(origData);
+      }
+    });
 
-      it.skipIf(!hasLibreOfficeTools)(
-        'matches original page count, text positions (within 2pt), and images in LibreOffice',
-        async () => {
-          const rawBuf = fs.readFileSync(VELAVAN_FIXTURE_PATH);
-          const origAb = toArrayBuffer(rawBuf);
-          const imported = await importDocxToHtml(origAb);
-          const layout: DocPageLayout = {...DEFAULT_DOC_LAYOUT, ...imported.layoutPatch};
-          const savedBytes = await exportHtmlToDocxBytes(imported.html, layout, [], origAb);
+    it('preserves page count, text order, and embedded images across lossless export and PDF rendering', async () => {
+      const {buffer: origAb} = await buildVelavanStylePackage();
+      const imported = await importDocxToHtml(origAb);
+      const layout: DocPageLayout = {...DEFAULT_DOC_LAYOUT, ...imported.layoutPatch};
+      const savedBytes = await exportHtmlToDocxBytes(imported.html, layout, [], origAb);
 
-          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esz-lo-step-c-'));
-          try {
-            const copyDocxPath = path.join(tmpDir, 'copy.docx');
-            fs.writeFileSync(copyDocxPath, savedBytes);
-
-            execFileSync(
-              'soffice',
-              ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, VELAVAN_FIXTURE_PATH],
-              {stdio: 'pipe'},
-            );
-            execFileSync(
-              'soffice',
-              ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, copyDocxPath],
-              {stdio: 'pipe'},
-            );
-
-            const origPdf = path.join(tmpDir, 'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.pdf');
-            const copyPdf = path.join(tmpDir, 'copy.pdf');
-
-            const origBbox = execFileSync('pdftotext', ['-bbox', origPdf, '-'], {encoding: 'utf8'});
-            const copyBbox = execFileSync('pdftotext', ['-bbox', copyPdf, '-'], {encoding: 'utf8'});
-
-            const parseWords = (xml: string) =>
-              Array.from(
-                xml.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)<\/word>/g),
-              ).map((m) => ({
-                xMin: Number(m[1]),
-                yMin: Number(m[2]),
-                text: m[5],
-              }));
-
-            const origPages = (origBbox.match(/<page\b/g) ?? []).length;
-            const copyPages = (copyBbox.match(/<page\b/g) ?? []).length;
-            expect(copyPages).toBe(origPages);
-
-            const origWords = parseWords(origBbox);
-            const copyWords = parseWords(copyBbox);
-            expect(copyWords.length).toBe(origWords.length);
-            for (let i = 0; i < origWords.length; i++) {
-              expect(copyWords[i].text).toBe(origWords[i].text);
-              expect(Math.abs(copyWords[i].xMin - origWords[i].xMin)).toBeLessThanOrEqual(2);
-              expect(Math.abs(copyWords[i].yMin - origWords[i].yMin)).toBeLessThanOrEqual(2);
-            }
-
-            const origImgs = execFileSync('pdfimages', ['-list', origPdf], {encoding: 'utf8'});
-            const copyImgs = execFileSync('pdfimages', ['-list', copyPdf], {encoding: 'utf8'});
-            expect(copyImgs.trim().split('\n').length).toBe(origImgs.trim().split('\n').length);
-          } finally {
-            fs.rmSync(tmpDir, {recursive: true, force: true});
-          }
-        },
+      const reimported = await importDocxToHtml(toArrayBuffer(savedBytes));
+      expect(reimported.stats.images).toBe(imported.stats.images);
+      expect(reimported.html).toContain('ANNA UNIVERSITY');
+      expect(reimported.html).toContain('BONAFIDE CERTIFICATE');
+      expect(reimported.html.indexOf('ANNA UNIVERSITY')).toBeLessThan(
+        reimported.html.indexOf('BONAFIDE CERTIFICATE'),
       );
-    },
-  );
+
+      const origPdfBytes = await htmlToPdfBytes(imported.html, 'orig', layout);
+      const savedPdfBytes = await htmlToPdfBytes(reimported.html, 'copy', {
+        ...DEFAULT_DOC_LAYOUT,
+        ...reimported.layoutPatch,
+      });
+      const origPdfDoc = await PDFDocument.load(origPdfBytes);
+      const savedPdfDoc = await PDFDocument.load(savedPdfBytes);
+      expect(savedPdfDoc.getPageCount()).toBe(origPdfDoc.getPageCount());
+      expect(savedPdfDoc.getPageCount()).toBe(2);
+
+      // Additionally verify LibreOffice bbox parity if host CLI tools are installed
+      if (hasLibreOfficeTools) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esz-lo-step-c-'));
+        try {
+          const origDocxPath = path.join(tmpDir, 'orig.docx');
+          const copyDocxPath = path.join(tmpDir, 'copy.docx');
+          fs.writeFileSync(origDocxPath, new Uint8Array(origAb));
+          fs.writeFileSync(copyDocxPath, savedBytes);
+
+          execFileSync(
+            'soffice',
+            ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, origDocxPath],
+            {stdio: 'pipe'},
+          );
+          execFileSync(
+            'soffice',
+            ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, copyDocxPath],
+            {stdio: 'pipe'},
+          );
+
+          const origPdf = path.join(tmpDir, 'orig.pdf');
+          const copyPdf = path.join(tmpDir, 'copy.pdf');
+          const origBbox = execFileSync('pdftotext', ['-bbox', origPdf, '-'], {encoding: 'utf8'});
+          const copyBbox = execFileSync('pdftotext', ['-bbox', copyPdf, '-'], {encoding: 'utf8'});
+
+          const parseWords = (xml: string) =>
+            Array.from(
+              xml.matchAll(/<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)<\/word>/g),
+            ).map((m) => ({
+              xMin: Number(m[1]),
+              yMin: Number(m[2]),
+              text: m[5],
+            }));
+
+          const origPages = (origBbox.match(/<page\b/g) ?? []).length;
+          const copyPages = (copyBbox.match(/<page\b/g) ?? []).length;
+          expect(copyPages).toBe(origPages);
+
+          const origWords = parseWords(origBbox);
+          const copyWords = parseWords(copyBbox);
+          expect(copyWords.length).toBe(origWords.length);
+          for (let i = 0; i < origWords.length; i++) {
+            expect(copyWords[i].text).toBe(origWords[i].text);
+            expect(Math.abs(copyWords[i].xMin - origWords[i].xMin)).toBeLessThanOrEqual(2);
+            expect(Math.abs(copyWords[i].yMin - origWords[i].yMin)).toBeLessThanOrEqual(2);
+          }
+
+          const origImgs = execFileSync('pdfimages', ['-list', origPdf], {encoding: 'utf8'});
+          const copyImgs = execFileSync('pdfimages', ['-list', copyPdf], {encoding: 'utf8'});
+          expect(copyImgs.trim().split('\n').length).toBe(origImgs.trim().split('\n').length);
+        } finally {
+          fs.rmSync(tmpDir, {recursive: true, force: true});
+        }
+      }
+    });
+  });
 });

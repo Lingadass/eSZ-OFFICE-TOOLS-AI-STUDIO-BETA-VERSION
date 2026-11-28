@@ -24,15 +24,33 @@ export interface SnapResult {
 }
 
 /**
+ * Scales raw PDF page dimensions by the ISO 32000 `/UserUnit` factor (default 1.0 = 1/72 inch).
+ */
+export function scalePageSizeByUserUnit(
+  widthPt: number,
+  heightPt: number,
+  userUnit = 1,
+): {width: number; height: number; userUnit: number} {
+  const safeUnit = Number.isFinite(userUnit) && userUnit > 0 ? userUnit : 1;
+  return {
+    width: Math.max(1, Math.abs(widthPt) * safeUnit),
+    height: Math.max(1, Math.abs(heightPt) * safeUnit),
+    userUnit: safeUnit,
+  };
+}
+
+/**
  * Converts a normalized display-space point (0..1 top-down in the rotated viewport)
- * into unrotated PDF page user-space coordinates (points, origin bottom-left).
- * Handles page rotation 0 / 90 / 180 / 270 accurately.
+ * into unrotated PDF page user-space coordinates (points, origin bottom-left of effective CropBox/MediaBox).
+ * Handles page rotation 0 / 90 / 180 / 270 and non-zero/negative MediaBox/CropBox origins accurately.
  */
 export function displayPointToPdfPagePoint(
   pt: PdfPoint,
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): PdfPagePtPoint {
   const rot = normalizeRotation(rotationDeg);
   const u = pt.x; // 0 (left) -> 1 (right) in displayed viewport
@@ -41,44 +59,47 @@ export function displayPointToPdfPagePoint(
   if (rot === 90) {
     // 90° CW: display left->right maps to unrotated bottom->top (y), display top->bottom maps to unrotated left->right (x)
     return {
-      x: v * pageWidthPt,
-      y: u * pageHeightPt,
+      x: originX + v * pageWidthPt,
+      y: originY + u * pageHeightPt,
     };
   }
   if (rot === 180) {
     return {
-      x: (1 - u) * pageWidthPt,
-      y: v * pageHeightPt,
+      x: originX + (1 - u) * pageWidthPt,
+      y: originY + v * pageHeightPt,
     };
   }
   if (rot === 270) {
     // 270° CW (90° CCW): display left->right maps to unrotated top->bottom, display top->bottom maps to unrotated right->left
     return {
-      x: (1 - v) * pageWidthPt,
-      y: (1 - u) * pageHeightPt,
+      x: originX + (1 - v) * pageWidthPt,
+      y: originY + (1 - u) * pageHeightPt,
     };
   }
   // 0°: standard top-down -> bottom-up flip
   return {
-    x: u * pageWidthPt,
-    y: (1 - v) * pageHeightPt,
+    x: originX + u * pageWidthPt,
+    y: originY + (1 - v) * pageHeightPt,
   };
 }
 
 /**
  * Inverse transform: converts an unrotated PDF page user-space point (points, bottom-left origin)
- * into a normalized display-space point (0..1 top-down) for a page with rotationDeg (0/90/180/270).
+ * into a normalized display-space point (0..1 top-down) for a page with rotationDeg (0/90/180/270)
+ * and optional non-zero/negative MediaBox/CropBox origin.
  */
 export function pdfPagePointToDisplayPoint(
   pdfPt: PdfPagePtPoint,
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): PdfPoint {
   const safeW = Math.max(1, pageWidthPt);
   const safeH = Math.max(1, pageHeightPt);
-  const nx = pdfPt.x / safeW;
-  const ny = pdfPt.y / safeH;
+  const nx = (pdfPt.x - originX) / safeW;
+  const ny = (pdfPt.y - originY) / safeH;
   const rot = normalizeRotation(rotationDeg);
 
   if (rot === 90) {
@@ -101,12 +122,14 @@ export function displayRectToPdfRect(
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): [number, number, number, number] {
   const corners = [
-    displayPointToPdfPagePoint({x: box.x, y: box.y}, pageWidthPt, pageHeightPt, rotationDeg),
-    displayPointToPdfPagePoint({x: box.x + box.width, y: box.y}, pageWidthPt, pageHeightPt, rotationDeg),
-    displayPointToPdfPagePoint({x: box.x, y: box.y + box.height}, pageWidthPt, pageHeightPt, rotationDeg),
-    displayPointToPdfPagePoint({x: box.x + box.width, y: box.y + box.height}, pageWidthPt, pageHeightPt, rotationDeg),
+    displayPointToPdfPagePoint({x: box.x, y: box.y}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    displayPointToPdfPagePoint({x: box.x + box.width, y: box.y}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    displayPointToPdfPagePoint({x: box.x, y: box.y + box.height}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    displayPointToPdfPagePoint({x: box.x + box.width, y: box.y + box.height}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
   ];
   const xs = corners.map((c) => c.x);
   const ys = corners.map((c) => c.y);
@@ -121,13 +144,15 @@ export function pdfRectToDisplayRect(
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): PdfNormalizedBox {
   const [x1, y1, x2, y2] = pdfRect;
   const corners = [
-    pdfPagePointToDisplayPoint({x: x1, y: y1}, pageWidthPt, pageHeightPt, rotationDeg),
-    pdfPagePointToDisplayPoint({x: x2, y: y1}, pageWidthPt, pageHeightPt, rotationDeg),
-    pdfPagePointToDisplayPoint({x: x1, y: y2}, pageWidthPt, pageHeightPt, rotationDeg),
-    pdfPagePointToDisplayPoint({x: x2, y: y2}, pageWidthPt, pageHeightPt, rotationDeg),
+    pdfPagePointToDisplayPoint({x: x1, y: y1}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    pdfPagePointToDisplayPoint({x: x2, y: y1}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    pdfPagePointToDisplayPoint({x: x1, y: y2}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
+    pdfPagePointToDisplayPoint({x: x2, y: y2}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY),
   ];
   const xs = corners.map((c) => c.x);
   const ys = corners.map((c) => c.y);
@@ -152,13 +177,15 @@ export function displayQuadsToPdfQuadPoints(
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): number[] {
   const out: number[] = [];
   for (const q of quads) {
-    const tl = displayPointToPdfPagePoint({x: q[0], y: q[1]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const tr = displayPointToPdfPagePoint({x: q[2], y: q[3]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const bl = displayPointToPdfPagePoint({x: q[4], y: q[5]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const br = displayPointToPdfPagePoint({x: q[6], y: q[7]}, pageWidthPt, pageHeightPt, rotationDeg);
+    const tl = displayPointToPdfPagePoint({x: q[0], y: q[1]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const tr = displayPointToPdfPagePoint({x: q[2], y: q[3]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const bl = displayPointToPdfPagePoint({x: q[4], y: q[5]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const br = displayPointToPdfPagePoint({x: q[6], y: q[7]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
     out.push(tl.x, tl.y, tr.x, tr.y, bl.x, bl.y, br.x, br.y);
   }
   return out;
@@ -172,13 +199,15 @@ export function pdfQuadPointsToDisplayQuads(
   pageWidthPt: number,
   pageHeightPt: number,
   rotationDeg = 0,
+  originX = 0,
+  originY = 0,
 ): PdfQuad[] {
   const quads: PdfQuad[] = [];
   for (let i = 0; i + 7 < quadPoints.length; i += 8) {
-    const p1 = pdfPagePointToDisplayPoint({x: quadPoints[i], y: quadPoints[i + 1]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const p2 = pdfPagePointToDisplayPoint({x: quadPoints[i + 2], y: quadPoints[i + 3]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const p3 = pdfPagePointToDisplayPoint({x: quadPoints[i + 4], y: quadPoints[i + 5]}, pageWidthPt, pageHeightPt, rotationDeg);
-    const p4 = pdfPagePointToDisplayPoint({x: quadPoints[i + 6], y: quadPoints[i + 7]}, pageWidthPt, pageHeightPt, rotationDeg);
+    const p1 = pdfPagePointToDisplayPoint({x: quadPoints[i], y: quadPoints[i + 1]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const p2 = pdfPagePointToDisplayPoint({x: quadPoints[i + 2], y: quadPoints[i + 3]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const p3 = pdfPagePointToDisplayPoint({x: quadPoints[i + 4], y: quadPoints[i + 5]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
+    const p4 = pdfPagePointToDisplayPoint({x: quadPoints[i + 6], y: quadPoints[i + 7]}, pageWidthPt, pageHeightPt, rotationDeg, originX, originY);
     const xs = [p1.x, p2.x, p3.x, p4.x];
     const ys = [p1.y, p2.y, p3.y, p4.y];
     const minX = Math.min(...xs);
@@ -534,9 +563,11 @@ export function computeDistanceMeasurement(
   pageWidthPt: number,
   pageHeightPt: number,
   scale: PdfMeasureScale = {pointsPerUnit: 72 / 25.4, unit: 'mm'},
+  userUnit = 1,
 ): {value: number; formatted: string} {
-  const dxPt = (p2.x - p1.x) * pageWidthPt;
-  const dyPt = (p2.y - p1.y) * pageHeightPt;
+  const scaled = scalePageSizeByUserUnit(pageWidthPt, pageHeightPt, userUnit);
+  const dxPt = (p2.x - p1.x) * scaled.width;
+  const dyPt = (p2.y - p1.y) * scaled.height;
   const distPt = Math.hypot(dxPt, dyPt);
   const ppu = Math.max(1e-4, scale.pointsPerUnit);
   const value = distPt / ppu;
@@ -551,14 +582,16 @@ export function computePolygonAreaPerimeter(
   pageWidthPt: number,
   pageHeightPt: number,
   scale: PdfMeasureScale = {pointsPerUnit: 72 / 25.4, unit: 'mm'},
+  userUnit = 1,
 ): {area: number; perimeter: number; formatted: string} {
   if (points.length < 3) {
     return {area: 0, perimeter: 0, formatted: `0.0 ${scale.unit}²`};
   }
+  const scaled = scalePageSizeByUserUnit(pageWidthPt, pageHeightPt, userUnit);
   const ppu = Math.max(1e-4, scale.pointsPerUnit);
   const pts = points.map((p) => ({
-    x: (p.x * pageWidthPt) / ppu,
-    y: (p.y * pageHeightPt) / ppu,
+    x: (p.x * scaled.width) / ppu,
+    y: (p.y * scaled.height) / ppu,
   }));
 
   let twiceArea = 0;

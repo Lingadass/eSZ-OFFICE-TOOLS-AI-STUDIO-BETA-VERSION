@@ -20,7 +20,7 @@ This document tracks the open-source licenses of all third-party rendering, docu
 | `docx-preview` | `0.4.1` | **Apache-2.0** | Volodymyr Baydalka — https://github.com/VolodymyrBaydalka/docxjs | Read-only View Mode renderer directly from stored `.docx` OOXML bytes. |
 | `mammoth` | `^1.13.0` | **BSD-2-Clause** | Michael Williamson — https://github.com/mwilliamson/mammoth.js | Legacy fallback `.docx` HTML importer. |
 | `@tiptap/*` | `^3.34.0` | **MIT** | Tiptap GmbH — https://github.com/ueberdosis/tiptap | Rich-text editor runtime and extensions for Docs module. |
-| `xlsx` (SheetJS CE) | `^0.18.5` | **Apache-2.0** | SheetJS LLC — https://sheetjs.com | Local `.xlsx` / `.csv` parsing and export for Sheets and PDF table conversion. |
+| `xlsx` (SheetJS CE) | `^0.18.5` | **Apache-2.0** | SheetJS LLC — https://sheetjs.com | Local `.xlsx` / `.csv` parsing and export for Sheets and PDF table conversion. **Security Note**: The npm `xlsx@0.18.5` release is unmaintained and carries known advisories (Prototype Pollution & ReDoS on untrusted files). All direct imports are isolated behind `src/modules/sheets/xlsxAdapter.ts` so the engine can be swapped cleanly in a future upgrade without modifying spreadsheet logic. |
 | `pptxgenjs` | `^4.0.1` | **MIT** | Brent Ely — https://github.com/gitbrent/PptxGenJS | Native PowerPoint `.pptx` generation for Slides and PDF-to-Slides export. |
 | `konva` / `react-konva` | `^10.9.1` / `^19.3.2` | **MIT** | Anton Lavrenov — https://github.com/konvajs/konva | Vector slide canvas editor for Slides module. |
 | `jszip` | `^3.10.2` | **MIT OR GPL-3.0-or-later** | Stuart Knightley — https://github.com/Stuk/jszip | Reading/writing OOXML containers and local `.zip` vault backups. |

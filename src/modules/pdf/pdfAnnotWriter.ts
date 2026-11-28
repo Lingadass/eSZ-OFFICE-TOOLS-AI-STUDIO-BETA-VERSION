@@ -33,444 +33,31 @@ import {PdfFontManager} from '../docs/pdfFonts';
 import {bakeAnnotationsAndOverlays} from './pdfPure';
 import {containsComplexUnicode, renderUnicodeTextToPngBytes} from './pdfUnicodeText';
 
-export const ESZ_ANNOT_NM_PREFIX = 'esz_';
+import {
+  buildCloudOps,
+  buildDashOp,
+  buildEllipseOps,
+  buildLineEndingOps,
+  buildRoundedRectOps,
+  buildSquigglyOps,
+  createAppearanceFormStream,
+  dataUrlToBytes,
+  fmt,
+  formatPdfDate,
+  makePdfNumberArray,
+  mapLineEndToPdfName,
+  parseHexToUnitRgb,
+  wrapFontText,
+} from './pdfAnnotGeometry';
+import {
+  ESZ_ANNOT_NM_PREFIX,
+  mapToolToPdfSubtype,
+  serializeEszPayload,
+  shouldStripExistingAnnotation,
+  stripEditableAnnotations,
+} from './pdfAnnotSerialize';
 
-const EDITABLE_SUBTYPES = new Set([
-  'Highlight',
-  'Underline',
-  'StrikeOut',
-  'Squiggly',
-  'Text',
-  'FreeText',
-  'Ink',
-  'Square',
-  'Circle',
-  'Line',
-  'Polygon',
-  'PolyLine',
-  'Stamp',
-  'Redact',
-]);
-
-function encodeUtf8Base64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary);
-}
-
-function parseHexToUnitRgb(hex?: string): [number, number, number] | null {
-  if (!hex || hex === 'transparent') return null;
-  const clean = hex.replace('#', '').trim();
-  if (clean.length === 3) {
-    const r = Number.parseInt(clean[0] + clean[0], 16) / 255;
-    const g = Number.parseInt(clean[1] + clean[1], 16) / 255;
-    const b = Number.parseInt(clean[2] + clean[2], 16) / 255;
-    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
-  }
-  if (clean.length === 6) {
-    const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
-    const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
-    const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
-    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
-  }
-  return [0.11, 0.31, 0.85];
-}
-
-function fmt(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  return Number(n.toFixed(3)).toString();
-}
-
-function makePdfNumberArray(doc: PDFDocument, values: number[]): PDFArray {
-  const arr = PDFArray.withContext(doc.context);
-  for (const v of values) {
-    arr.push(PDFNumber.of(Number.isFinite(v) ? Number(v.toFixed(3)) : 0));
-  }
-  return arr;
-}
-
-function formatPdfDate(timestamp: number): string {
-  const d = new Date(timestamp || Date.now());
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `D:${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}${pad(
-    d.getUTCHours(),
-  )}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
-}
-
-function mapLineEndToPdfName(end?: string): string {
-  if (end === 'arrow') return 'OpenArrow';
-  if (end === 'dot') return 'Circle';
-  if (end === 'square') return 'Square';
-  return 'None';
-}
-
-function dataUrlToBytes(dataUrl: string): {bytes: Uint8Array; isPng: boolean} | null {
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx === -1) return null;
-  const header = dataUrl.slice(0, commaIdx);
-  const base64 = dataUrl.slice(commaIdx + 1);
-  try {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return {bytes, isPng: header.includes('image/png')};
-  } catch {
-    return null;
-  }
-}
-
-function wrapFontText(text: string, font: PDFFont, fontSize: number, maxWidth: number): string[] {
-  const paragraphs = text.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-  const safeMax = Math.max(20, maxWidth);
-  for (const para of paragraphs) {
-    if (!para.trim()) {
-      out.push('');
-      continue;
-    }
-    const words = para.split(/\s+/);
-    let line = '';
-    for (const word of words) {
-      const candidate = line ? `${line} ${word}` : word;
-      let width = 0;
-      try {
-        width = font.widthOfTextAtSize(candidate, fontSize);
-      } catch {
-        width = candidate.length * fontSize * 0.55;
-      }
-      if (width <= safeMax || !line) {
-        line = candidate;
-      } else {
-        out.push(line);
-        line = word;
-      }
-    }
-    if (line) out.push(line);
-  }
-  return out.length > 0 ? out : [''];
-}
-
-function buildLineEndingOps(
-  tipX: number,
-  tipY: number,
-  fromX: number,
-  fromY: number,
-  style: string | undefined,
-  strokeWidth: number,
-  strokeRgb: [number, number, number],
-): string {
-  if (!style || style === 'none') return '';
-  const angle = Math.atan2(tipY - fromY, tipX - fromX);
-  const size = Math.max(6, strokeWidth * 3.2);
-  const [r, g, b] = strokeRgb;
-
-  if (style === 'arrow') {
-    const a1 = angle - Math.PI * 0.82;
-    const a2 = angle + Math.PI * 0.82;
-    const x1 = tipX + Math.cos(a1) * size;
-    const y1 = tipY + Math.sin(a1) * size;
-    const x2 = tipX + Math.cos(a2) * size;
-    const y2 = tipY + Math.sin(a2) * size;
-    return [
-      `${fmt(r)} ${fmt(g)} ${fmt(b)} rg`,
-      `${fmt(tipX)} ${fmt(tipY)} m ${fmt(x1)} ${fmt(y1)} l ${fmt(x2)} ${fmt(y2)} l h f`,
-    ].join('\n');
-  }
-  if (style === 'dot') {
-    const rad = Math.max(2.5, strokeWidth * 1.4);
-    const k = 0.55228475 * rad;
-    return [
-      `${fmt(r)} ${fmt(g)} ${fmt(b)} rg`,
-      `${fmt(tipX + rad)} ${fmt(tipY)} m`,
-      `${fmt(tipX + rad)} ${fmt(tipY + k)} ${fmt(tipX + k)} ${fmt(tipY + rad)} ${fmt(tipX)} ${fmt(tipY + rad)} c`,
-      `${fmt(tipX - k)} ${fmt(tipY + rad)} ${fmt(tipX - rad)} ${fmt(tipY + k)} ${fmt(tipX - rad)} ${fmt(tipY)} c`,
-      `${fmt(tipX - rad)} ${fmt(tipY - k)} ${fmt(tipX - k)} ${fmt(tipY - rad)} ${fmt(tipX)} ${fmt(tipY - rad)} c`,
-      `${fmt(tipX + k)} ${fmt(tipY - rad)} ${fmt(tipX + rad)} ${fmt(tipY - k)} ${fmt(tipX + rad)} ${fmt(tipY)} c`,
-      'f',
-    ].join('\n');
-  }
-  if (style === 'square') {
-    const half = Math.max(2.5, strokeWidth * 1.4);
-    return `${fmt(r)} ${fmt(g)} ${fmt(b)} rg\n${fmt(tipX - half)} ${fmt(tipY - half)} ${fmt(half * 2)} ${fmt(half * 2)} re f`;
-  }
-  return '';
-}
-
-function createAppearanceFormStream(
-  doc: PDFDocument,
-  bbox: [number, number, number, number],
-  contentOps: string,
-  options?: {
-    opacity?: number;
-    multiply?: boolean;
-    font?: PDFFont;
-    image?: PDFImage;
-  },
-): PDFRef {
-  const resources = PDFDict.withContext(doc.context);
-
-  const opacity = Math.min(1, Math.max(0.05, options?.opacity ?? 1));
-  const gsDict = PDFDict.withContext(doc.context);
-  gsDict.set(PDFName.of('Type'), PDFName.of('ExtGState'));
-  gsDict.set(PDFName.of('ca'), PDFNumber.of(Number(opacity.toFixed(3))));
-  gsDict.set(PDFName.of('CA'), PDFNumber.of(Number(opacity.toFixed(3))));
-  if (options?.multiply) {
-    gsDict.set(PDFName.of('BM'), PDFName.of('Multiply'));
-  }
-  const gsMap = PDFDict.withContext(doc.context);
-  gsMap.set(PDFName.of('GS1'), doc.context.register(gsDict));
-  resources.set(PDFName.of('ExtGState'), gsMap);
-
-  if (options?.font) {
-    const fontMap = PDFDict.withContext(doc.context);
-    fontMap.set(PDFName.of('F1'), options.font.ref);
-    resources.set(PDFName.of('Font'), fontMap);
-  }
-
-  if (options?.image) {
-    const xObjMap = PDFDict.withContext(doc.context);
-    xObjMap.set(PDFName.of('Im1'), options.image.ref);
-    resources.set(PDFName.of('XObject'), xObjMap);
-  }
-
-  const stream = doc.context.flateStream(contentOps, {
-    Type: 'XObject',
-    Subtype: 'Form',
-    FormType: 1,
-    BBox: makePdfNumberArray(doc, bbox),
-    Resources: resources,
-  });
-
-  return doc.context.register(stream);
-}
-
-function buildDashOp(style?: string, sw = 2): string {
-  if (style === 'dashed') return `[${fmt(sw * 3)} ${fmt(sw * 2)}] 0 d`;
-  if (style === 'dotted') return `[${fmt(sw)} ${fmt(sw * 1.8)}] 0 d`;
-  return '[] 0 d';
-}
-
-function buildEllipseOps(cx: number, cy: number, rx: number, ry: number): string {
-  const kx = rx * 0.55228475;
-  const ky = ry * 0.55228475;
-  return [
-    `${fmt(cx + rx)} ${fmt(cy)} m`,
-    `${fmt(cx + rx)} ${fmt(cy + ky)} ${fmt(cx + kx)} ${fmt(cy + ry)} ${fmt(cx)} ${fmt(cy + ry)} c`,
-    `${fmt(cx - kx)} ${fmt(cy + ry)} ${fmt(cx - rx)} ${fmt(cy + ky)} ${fmt(cx - rx)} ${fmt(cy)} c`,
-    `${fmt(cx - rx)} ${fmt(cy - ky)} ${fmt(cx - kx)} ${fmt(cy - ry)} ${fmt(cx)} ${fmt(cy - ry)} c`,
-    `${fmt(cx + kx)} ${fmt(cy - ry)} ${fmt(cx + rx)} ${fmt(cy - ky)} ${fmt(cx + rx)} ${fmt(cy)} c`,
-  ].join('\n');
-}
-
-function buildRoundedRectOps(x: number, y: number, w: number, h: number, rRaw: number): string {
-  const r = Math.max(0, Math.min(rRaw, w / 2, h / 2));
-  if (r < 0.5) return `${fmt(x)} ${fmt(y)} ${fmt(w)} ${fmt(h)} re`;
-  const k = r * 0.55228475;
-  return [
-    `${fmt(x + r)} ${fmt(y)} m`,
-    `${fmt(x + w - r)} ${fmt(y)} l`,
-    `${fmt(x + w - r + k)} ${fmt(y)} ${fmt(x + w)} ${fmt(y + r - k)} ${fmt(x + w)} ${fmt(y + r)} c`,
-    `${fmt(x + w)} ${fmt(y + h - r)} l`,
-    `${fmt(x + w)} ${fmt(y + h - r + k)} ${fmt(x + w - r + k)} ${fmt(y + h)} ${fmt(x + w - r)} ${fmt(y + h)} c`,
-    `${fmt(x + r)} ${fmt(y + h)} l`,
-    `${fmt(x + r - k)} ${fmt(y + h)} ${fmt(x)} ${fmt(y + h - r + k)} ${fmt(x)} ${fmt(y + h - r)} c`,
-    `${fmt(x)} ${fmt(y + r)} l`,
-    `${fmt(x)} ${fmt(y + r - k)} ${fmt(x + r - k)} ${fmt(y)} ${fmt(x + r)} ${fmt(y)} c`,
-    'h',
-  ].join('\n');
-}
-
-function buildCloudOps(x: number, y: number, w: number, h: number): string {
-  const safeW = Math.max(12, w);
-  const safeH = Math.max(12, h);
-  const step = Math.max(10, Math.min(20, Math.min(safeW, safeH) / 3));
-  const cols = Math.max(2, Math.round(safeW / step));
-  const rows = Math.max(2, Math.round(safeH / step));
-  const dx = safeW / cols;
-  const dy = safeH / rows;
-  const bulgeX = dx * 0.36;
-  const bulgeY = dy * 0.36;
-
-  const ops: string[] = [`${fmt(x)} ${fmt(y + safeH)} m`];
-  // Top left -> right (bulge up +Y)
-  for (let i = 0; i < cols; i++) {
-    const x1 = x + i * dx;
-    const x2 = x1 + dx;
-    ops.push(`${fmt(x1 + dx * 0.25)} ${fmt(y + safeH + bulgeX)} ${fmt(x2 - dx * 0.25)} ${fmt(y + safeH + bulgeX)} ${fmt(x2)} ${fmt(y + safeH)} c`);
-  }
-  // Right top -> bottom (bulge right +X)
-  for (let i = 0; i < rows; i++) {
-    const y1 = y + safeH - i * dy;
-    const y2 = y1 - dy;
-    ops.push(`${fmt(x + safeW + bulgeY)} ${fmt(y1 - dy * 0.25)} ${fmt(x + safeW + bulgeY)} ${fmt(y2 + dy * 0.25)} ${fmt(x + safeW)} ${fmt(y2)} c`);
-  }
-  // Bottom right -> left (bulge down -Y)
-  for (let i = 0; i < cols; i++) {
-    const x1 = x + safeW - i * dx;
-    const x2 = x1 - dx;
-    ops.push(`${fmt(x1 - dx * 0.25)} ${fmt(y - bulgeX)} ${fmt(x2 + dx * 0.25)} ${fmt(y - bulgeX)} ${fmt(x2)} ${fmt(y)} c`);
-  }
-  // Left bottom -> top (bulge left -X)
-  for (let i = 0; i < rows; i++) {
-    const y1 = y + i * dy;
-    const y2 = y1 + dy;
-    ops.push(`${fmt(x - bulgeY)} ${fmt(y1 + dy * 0.25)} ${fmt(x - bulgeY)} ${fmt(y2 - dy * 0.25)} ${fmt(x)} ${fmt(y2)} c`);
-  }
-  ops.push('h');
-  return ops.join('\n');
-}
-
-function buildSquigglyOps(x1: number, x2: number, y: number, amp = 1.8, period = 5): string {
-  const start = Math.min(x1, x2);
-  const end = Math.max(x1, x2);
-  if (end - start < 2) return `${fmt(start)} ${fmt(y)} m ${fmt(end)} ${fmt(y)} l`;
-  const half = Math.max(2, period / 2);
-  const ops: string[] = [`${fmt(start)} ${fmt(y)} m`];
-  let cx = start;
-  let sign = 1;
-  while (cx < end) {
-    const nx = Math.min(end, cx + half);
-    const mx = (cx + nx) / 2;
-    ops.push(`${fmt(mx)} ${fmt(y + sign * amp)} ${fmt(mx)} ${fmt(y + sign * amp)} ${fmt(nx)} ${fmt(y)} c`);
-    cx = nx;
-    sign *= -1;
-  }
-  return ops.join('\n');
-}
-
-function shouldStripExistingAnnotation(doc: PDFDocument, refOrDict: unknown): boolean {
-  const dict = doc.context.lookupMaybe(refOrDict as PDFRef, PDFDict);
-  if (!dict) return false;
-
-  // Always strip previously written eSZ annotations so re-saves never duplicate
-  const nm = dict.get(PDFName.of('NM'));
-  if (nm instanceof PDFString && nm.decodeText().startsWith(ESZ_ANNOT_NM_PREFIX)) {
-    return true;
-  }
-  if (dict.has(PDFName.of('ESZData'))) {
-    return true;
-  }
-
-  const subtypeObj = dict.get(PDFName.of('Subtype'));
-  const subtype = subtypeObj instanceof PDFName ? subtypeObj.decodeText() : '';
-
-  // Keep AcroForm /Widget and native third-party /Link untouched
-  if (subtype === 'Widget' || subtype === 'Link') {
-    return false;
-  }
-  // Strip /Popup belonging to stripped /Text annotations (they will be recreated cleanly)
-  if (subtype === 'Popup') {
-    return true;
-  }
-  return EDITABLE_SUBTYPES.has(subtype);
-}
-
-function serializeEszPayload(ann: PdfAnnotationItem): string {
-  // Omit huge redundant fields if not needed, keep all geometry/style/thread metadata lossless
-  const payload = {
-    v: 1,
-    id: ann.id,
-    tool: ann.tool,
-    x: ann.x,
-    y: ann.y,
-    width: ann.width,
-    height: ann.height,
-    color: ann.color,
-    opacity: ann.opacity,
-    strokeWidth: ann.strokeWidth,
-    text: ann.text,
-    points: ann.points,
-    rotation: ann.rotation,
-    zIndex: ann.zIndex,
-    locked: ann.locked,
-    createdAt: ann.createdAt,
-    updatedAt: ann.updatedAt,
-    author: ann.author,
-    fillColor: ann.fillColor,
-    strokeColor: ann.strokeColor,
-    strokeStyle: ann.strokeStyle,
-    lineEndStart: ann.lineEndStart,
-    lineEndEnd: ann.lineEndEnd,
-    fontFamily: ann.fontFamily,
-    fontSize: ann.fontSize,
-    bold: ann.bold,
-    italic: ann.italic,
-    underline: ann.underline,
-    align: ann.align,
-    lineHeight: ann.lineHeight,
-    linkTarget: ann.linkTarget,
-    quadPoints: ann.quadPoints,
-    replies: ann.replies,
-    status: ann.status,
-    groupId: ann.groupId,
-    borderRadius: ann.borderRadius,
-    leaderPoints: ann.leaderPoints,
-    startPoint: ann.startPoint,
-    endPoint: ann.endPoint,
-    flipX: ann.flipX,
-    flipY: ann.flipY,
-    crop: ann.crop,
-    lockAspectRatio: ann.lockAspectRatio,
-    blendMode: ann.blendMode,
-    smoothing: ann.smoothing,
-    selectedText: ann.selectedText,
-    measureScale: ann.measureScale,
-    stampName: ann.stampName,
-    imageDataUrl: ann.imageDataUrl,
-  };
-  return encodeUtf8Base64(JSON.stringify(payload));
-}
-
-function mapToolToPdfSubtype(tool: PdfAnnotationItem['tool']): string {
-  switch (tool) {
-    case 'highlight':
-      return 'Highlight';
-    case 'underline':
-      return 'Underline';
-    case 'strikethrough':
-      return 'StrikeOut';
-    case 'squiggly':
-      return 'Squiggly';
-    case 'sticky':
-      return 'Text';
-    case 'text':
-    case 'callout':
-      return 'FreeText';
-    case 'freehand':
-    case 'highlighter-pen':
-      return 'Ink';
-    case 'rect':
-    case 'rounded-rect':
-      return 'Square';
-    case 'ellipse':
-      return 'Circle';
-    case 'line':
-    case 'arrow':
-    case 'measure-distance':
-      return 'Line';
-    case 'polygon':
-    case 'cloud':
-    case 'measure-area':
-      return 'Polygon';
-    case 'polyline':
-      return 'PolyLine';
-    case 'stamp':
-    case 'image':
-    case 'signature':
-      return 'Stamp';
-    case 'link':
-      return 'Link';
-    case 'redact':
-      return 'Square';
-    default:
-      return 'Square';
-  }
-}
+export {ESZ_ANNOT_NM_PREFIX};
 
 /**
  * Writes annotations as real ISO 32000 PDF annotation dictionaries with `/AP /N`
@@ -492,7 +79,11 @@ export async function writePdfAnnotationsToBytes(
 
   for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
     const page: PDFPage = pages[pageIdx];
-    const {width: pageW, height: pageH} = page.getSize();
+    const cropBox = page.getCropBox();
+    const originX = cropBox.x;
+    const originY = cropBox.y;
+    const pageW = cropBox.width;
+    const pageH = cropBox.height;
     const rotation = normalizeRotation(page.getRotation().angle);
     const pageAnns = sortedByZ.filter((a) => a.pageIndex === pageIdx);
 
@@ -562,6 +153,8 @@ export async function writePdfAnnotationsToBytes(
         pageW,
         pageH,
         rotation,
+        originX,
+        originY,
       );
       const pad = Math.max(4, sw * 2);
       let apRef: PDFRef | null = null;
@@ -589,7 +182,7 @@ export async function writePdfAnnotationsToBytes(
                 ],
               ] as NonNullable<PdfAnnotationItem['quadPoints']>);
 
-        const pdfQuads = displayQuadsToPdfQuadPoints(quads, pageW, pageH, rotation);
+        const pdfQuads = displayQuadsToPdfQuadPoints(quads, pageW, pageH, rotation, originX, originY);
         annotDict.set(PDFName.of('QuadPoints'), makePdfNumberArray(doc, pdfQuads));
 
         // Expand rect to cover all quads
@@ -642,7 +235,7 @@ export async function writePdfAnnotationsToBytes(
 
       // 2. Sticky Note (/Text + linked /Popup)
       else if (ann.tool === 'sticky') {
-        const pt = displayPointToPdfPagePoint({x: ann.x, y: ann.y}, pageW, pageH, rotation);
+        const pt = displayPointToPdfPagePoint({x: ann.x, y: ann.y}, pageW, pageH, rotation, originX, originY);
         const iconSize = 20;
         rect = [pt.x, pt.y - iconSize, pt.x + iconSize, pt.y];
         annotDict.set(PDFName.of('Name'), PDFName.of('Comment'));
@@ -699,7 +292,7 @@ export async function writePdfAnnotationsToBytes(
         let leaderPdfPts: Array<{x: number; y: number}> = [];
         if (ann.tool === 'callout' && ann.leaderPoints && ann.leaderPoints.length >= 2) {
           annotDict.set(PDFName.of('IT'), PDFName.of('FreeTextCallout'));
-          leaderPdfPts = ann.leaderPoints.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation));
+          leaderPdfPts = ann.leaderPoints.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation, originX, originY));
           const clArr: number[] = [];
           for (const lp of leaderPdfPts) {
             clArr.push(lp.x, lp.y);
@@ -809,7 +402,7 @@ export async function writePdfAnnotationsToBytes(
 
       // 4. Ink (Freehand & Highlighter Pen)
       else if ((ann.tool === 'freehand' || ann.tool === 'highlighter-pen') && ann.points && ann.points.length > 1) {
-        const pdfPts = ann.points.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation));
+        const pdfPts = ann.points.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation, originX, originY));
         const inkList = PDFArray.withContext(doc.context);
         const strokeNums: number[] = [];
         let minX = Infinity;
@@ -878,8 +471,8 @@ export async function writePdfAnnotationsToBytes(
       else if (ann.tool === 'line' || ann.tool === 'arrow' || ann.tool === 'measure-distance') {
         const sp = ann.startPoint ?? {x: ann.x, y: ann.y};
         const ep = ann.endPoint ?? {x: ann.x + ann.width, y: ann.y + ann.height};
-        const p1 = displayPointToPdfPagePoint(sp, pageW, pageH, rotation);
-        const p2 = displayPointToPdfPagePoint(ep, pageW, pageH, rotation);
+        const p1 = displayPointToPdfPagePoint(sp, pageW, pageH, rotation, originX, originY);
+        const p2 = displayPointToPdfPagePoint(ep, pageW, pageH, rotation, originX, originY);
         annotDict.set(PDFName.of('L'), makePdfNumberArray(doc, [p1.x, p1.y, p2.x, p2.y]));
 
         const leArr = PDFArray.withContext(doc.context);
@@ -957,7 +550,7 @@ export async function writePdfAnnotationsToBytes(
           ops.push(buildCloudOps(x1, y1, w, h));
           ops.push(fillRgb ? 'B' : 'S');
         } else if (ann.points && ann.points.length >= 2) {
-          const pdfPts = ann.points.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation));
+          const pdfPts = ann.points.map((p) => displayPointToPdfPagePoint(p, pageW, pageH, rotation, originX, originY));
           const verts: number[] = [];
           let minX = Infinity;
           let minY = Infinity;
@@ -1144,30 +737,6 @@ export async function writePdfAnnotationsToBytes(
   return doc.save();
 }
 
-/**
- * Strips all editable annotations from a PDF (preserving /Widget form fields and native third-party /Link)
- * before flattening so flattened copies never render duplicate annotations.
- */
-async function stripEditableAnnotations(pdfBytes: Uint8Array): Promise<Uint8Array> {
-  const doc = await PDFDocument.load(pdfBytes, {ignoreEncryption: true});
-  for (const page of doc.getPages()) {
-    const existingAnnots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
-    if (!existingAnnots) continue;
-    const kept = PDFArray.withContext(doc.context);
-    for (let i = 0; i < existingAnnots.size(); i++) {
-      const entry = existingAnnots.get(i);
-      if (!shouldStripExistingAnnotation(doc, entry)) {
-        kept.push(entry);
-      }
-    }
-    if (kept.size() > 0) {
-      page.node.set(PDFName.of('Annots'), kept);
-    } else {
-      page.node.delete(PDFName.of('Annots'));
-    }
-  }
-  return doc.save();
-}
 
 /**
  * Hybrid Save Pipeline (Phase 0):

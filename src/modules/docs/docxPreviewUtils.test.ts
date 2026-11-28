@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import {PDFDocument} from 'pdf-lib';
 import {describe, expect, it} from 'vitest';
+import {htmlToPdfBytes} from './docsPure';
+import {DEFAULT_DOC_LAYOUT} from './docsTypes';
+import {importDocxToHtml} from './docxImport';
 import {
   computeVisiblePageNumber,
   extractSectionPageBorders,
@@ -14,8 +18,6 @@ import {
 
 const FIXTURES_DIR = path.resolve(import.meta.dirname, '../../../tests/fixtures');
 const CALIBRI_FIXTURE_PATH = path.join(FIXTURES_DIR, 'calibri-sample.docx');
-const AIML_FIXTURE_PATH = path.join(FIXTURES_DIR, 'AIML.docx');
-const hasAimlFixture = fs.existsSync(AIML_FIXTURE_PATH);
 
 function toArrayBuffer(buf: Buffer): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
@@ -210,9 +212,6 @@ describe('docxPreviewUtils (Step 1: Faithful View Mode)', () => {
   });
 });
 
-const VELAVAN_FIXTURE_PATH = path.join(FIXTURES_DIR, 'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.docx');
-const hasVelavanFixture = fs.existsSync(VELAVAN_FIXTURE_PATH);
-
 function hasCommand(cmd: string): boolean {
   try {
     execFileSync('which', [cmd], {stdio: 'ignore'});
@@ -400,11 +399,53 @@ describe('Step A: View mode anchored-image normalization & pagination safeguards
   });
 });
 
-describe.skipIf(!hasAimlFixture)('AIML.docx fixture checks (pending user-supplied file)', () => {
-  it('preprocesses AIML.docx without mutating original bytes and detects page borders', async () => {
-    const rawBuf = fs.readFileSync(AIML_FIXTURE_PATH);
-    const originalCopy = new Uint8Array(rawBuf);
-    const ab = toArrayBuffer(rawBuf);
+describe('Synthetic AIML-style fixture checks', () => {
+  it('preprocesses bordered + mc:AlternateContent OOXML without mutating original bytes and detects page borders', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`,
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+        <w:body>
+          <w:p>
+            <w:r>
+              <mc:AlternateContent>
+                <mc:Choice Requires="wps"><w:t>CHOICE_TITLE</w:t></mc:Choice>
+                <mc:Fallback><w:t>FALLBACK_DUPLICATE</w:t></mc:Fallback>
+              </mc:AlternateContent>
+            </w:r>
+          </w:p>
+          <w:sectPr>
+            <w:pgSz w:w="11906" w:h="16838"/>
+            <w:pgMar w:top="1080" w:right="1080" w:bottom="1080" w:left="1080"/>
+            <w:pgBorders w:offsetFrom="page">
+              <w:top w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+              <w:left w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+              <w:bottom w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+              <w:right w:val="single" w:sz="12" w:space="24" w:color="000000"/>
+            </w:pgBorders>
+          </w:sectPr>
+        </w:body>
+      </w:document>`,
+    );
+    const ab = await zip.generateAsync({type: 'arraybuffer'});
+    const originalCopy = new Uint8Array(ab.slice(0));
 
     expect(await isRealDocxArchive(ab)).toBe(true);
     const preview = await preprocessDocxForPreview(ab);
@@ -414,47 +455,93 @@ describe.skipIf(!hasAimlFixture)('AIML.docx fixture checks (pending user-supplie
     const outZip = await JSZip.loadAsync(preview.buffer);
     const outDocXml = await outZip.file('word/document.xml')?.async('string');
     expect(outDocXml).not.toContain('mc:Fallback');
+    expect(outDocXml).toContain('CHOICE_TITLE');
   });
 });
 
-describe.skipIf(!hasVelavanFixture)(
-  'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.docx Step A View-mode checks (pending user-supplied file)',
-  () => {
-    it('preprocesses VELAVAN original cleanly and centres anchored logo', async () => {
-      const rawBuf = fs.readFileSync(VELAVAN_FIXTURE_PATH);
-      const originalCopy = new Uint8Array(rawBuf);
-      const ab = toArrayBuffer(rawBuf);
-
-      const preview = await preprocessDocxForPreview(ab);
-      expect(new Uint8Array(ab)).toEqual(originalCopy);
-      expect(
-        preview.stats.anchoredImagesCenteredCount + preview.stats.anchoredImagesAbsoluteCount,
-      ).toBeGreaterThanOrEqual(0);
+describe('Synthetic two-page front-page Step A View-mode checks', () => {
+  it('preprocesses synthetic front-page cleanly without mutating bytes and centres anchored logo', async () => {
+    const ab = await buildAnchoredImageTestDocx({
+      wrapXml: '<wp:wrapTopAndBottom/>',
+      relativeFromH: 'column',
+      posHInnerXml: '<wp:posOffset>2105025</wp:posOffset>',
+      attachToTextParagraph: true,
     });
+    const originalCopy = new Uint8Array(ab.slice(0));
 
-    it.skipIf(!hasLibreOfficeTools)(
-      'matches LibreOffice PDF page count (2 pages) via soffice + pdftoppm',
-      () => {
-        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esz-lo-step-a-'));
-        try {
-          execFileSync(
-            'soffice',
-            ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, VELAVAN_FIXTURE_PATH],
-            {stdio: 'pipe'},
-          );
-          const pdfPath = path.join(tmpDir, 'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.pdf');
-          expect(fs.existsSync(pdfPath)).toBe(true);
-          execFileSync('pdftoppm', ['-png', '-r', '150', pdfPath, path.join(tmpDir, 'page')], {
-            stdio: 'pipe',
-          });
-          const renderedPages = fs
-            .readdirSync(tmpDir)
-            .filter((f) => /^page-\d+\.png$/.test(f));
-          expect(renderedPages.length).toBe(2);
-        } finally {
-          fs.rmSync(tmpDir, {recursive: true, force: true});
-        }
-      },
+    const preview = await preprocessDocxForPreview(ab);
+    expect(new Uint8Array(ab)).toEqual(originalCopy);
+    expect(preview.stats.anchoredImagesCenteredCount).toBe(1);
+    expect(
+      preview.stats.anchoredImagesCenteredCount + preview.stats.anchoredImagesAbsoluteCount,
+    ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('produces exact 2-page count from explicit page break in synthetic two-page document', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`,
     );
-  },
-);
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>PAGE ONE COVER</w:t></w:r></w:p>
+          <w:p><w:r><w:br w:type="page"/><w:t>PAGE TWO CERTIFICATE</w:t></w:r></w:p>
+          <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>
+        </w:body>
+      </w:document>`,
+    );
+    const ab = await zip.generateAsync({type: 'arraybuffer'});
+    const preview = await preprocessDocxForPreview(ab);
+    const previewZip = await JSZip.loadAsync(preview.buffer);
+    const outDocXml = (await previewZip.file('word/document.xml')?.async('string')) ?? '';
+    expect(outDocXml).toContain('w:type="page"');
+
+    const imported = await importDocxToHtml(ab);
+    const pdfBytes = await htmlToPdfBytes(imported.html, 'two-page', {
+      ...DEFAULT_DOC_LAYOUT,
+      ...imported.layoutPatch,
+    });
+    const pdfDoc = await PDFDocument.load(pdfBytes);
+    expect(pdfDoc.getPageCount()).toBe(2);
+
+    if (hasLibreOfficeTools) {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'esz-lo-step-a-'));
+      try {
+        const docxPath = path.join(tmpDir, 'synthetic-two-page.docx');
+        fs.writeFileSync(docxPath, new Uint8Array(ab));
+        execFileSync(
+          'soffice',
+          ['--headless', '--convert-to', 'pdf', '--outdir', tmpDir, docxPath],
+          {stdio: 'pipe'},
+        );
+        const pdfPath = path.join(tmpDir, 'synthetic-two-page.pdf');
+        expect(fs.existsSync(pdfPath)).toBe(true);
+        execFileSync('pdftoppm', ['-png', '-r', '150', pdfPath, path.join(tmpDir, 'page')], {
+          stdio: 'pipe',
+        });
+        const renderedPages = fs
+          .readdirSync(tmpDir)
+          .filter((f) => /^page-\d+\.png$/.test(f));
+        expect(renderedPages.length).toBe(2);
+      } finally {
+        fs.rmSync(tmpDir, {recursive: true, force: true});
+      }
+    }
+  });
+});

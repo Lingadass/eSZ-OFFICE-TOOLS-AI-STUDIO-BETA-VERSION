@@ -1,4 +1,17 @@
-import * as XLSX from 'xlsx';
+import {
+  appendSpreadsheetSheet,
+  createSpreadsheetBook,
+  decodeSpreadsheetRange,
+  encodeSpreadsheetCell,
+  encodeSpreadsheetRange,
+  readSpreadsheetFromBytes,
+  readSpreadsheetFromText,
+  writeSpreadsheetBytes,
+  type SpreadsheetCellObject,
+  type SpreadsheetColInfo,
+  type SpreadsheetWorkBook,
+  type SpreadsheetWorkSheet,
+} from './xlsxAdapter';
 import JSZip from 'jszip';
 import {PDFDocument, StandardFonts, rgb} from 'pdf-lib';
 import {
@@ -132,15 +145,15 @@ export function xlsxBytesToWorkbook(bytes: Uint8Array, extension = '.xlsx'): Wor
   if (bytes.length === 0) return createBlankWorkbook();
 
   const isBinary = isZipHeader(bytes) || isOleXlsHeader(bytes);
-  let xwb: XLSX.WorkBook;
+  let xwb: SpreadsheetWorkBook;
 
   if (isBinary) {
-    xwb = XLSX.read(bytes, {type: 'array', cellFormula: true, cellNF: true, cellStyles: true});
+    xwb = readSpreadsheetFromBytes(bytes);
   } else {
     const text = new TextDecoder('utf-8', {fatal: false}).decode(bytes);
     if (!text.trim()) return createBlankWorkbook();
     // Starter files or CSV text
-    xwb = XLSX.read(text, {type: 'string', cellFormula: true});
+    xwb = readSpreadsheetFromText(text);
   }
 
   const sheetNames = xwb.SheetNames.length > 0 ? xwb.SheetNames : ['Sheet1'];
@@ -154,13 +167,13 @@ export function xlsxBytesToWorkbook(bytes: Uint8Array, extension = '.xlsx'): Wor
     let maxC = DEFAULT_COL_COUNT - 1;
 
     if (ref) {
-      const range = XLSX.utils.decode_range(ref);
+      const range = decodeSpreadsheetRange(ref);
       maxR = Math.max(maxR, range.e.r + 10);
       maxC = Math.max(maxC, range.e.c + 4);
       for (let r = range.s.r; r <= range.e.r; r++) {
         for (let c = range.s.c; c <= range.e.c; c++) {
-          const addr = XLSX.utils.encode_cell({r, c});
-          const xcell = ws[addr] as XLSX.CellObject | undefined;
+          const addr = encodeSpreadsheetCell({r, c});
+          const xcell = ws[addr] as SpreadsheetCellObject | undefined;
           if (!xcell) continue;
           let raw = '';
           if (xcell.f) {
@@ -234,10 +247,10 @@ export function workbookToXlsxBytes(
   bookType: 'xlsx' | 'xls' = 'xlsx',
 ): Uint8Array {
   const evalMaps = evaluateWorkbook(workbook);
-  const xwb = XLSX.utils.book_new();
+  const xwb = createSpreadsheetBook();
 
   for (const sheet of workbook.sheets) {
-    const ws: XLSX.WorkSheet = {};
+    const ws: SpreadsheetWorkSheet = {};
     const evalMap = evalMaps[sheet.id] ?? {};
     let maxR = 0;
     let maxC = 0;
@@ -249,10 +262,10 @@ export function workbookToXlsxBytes(
       hasAny = true;
       if (r > maxR) maxR = r;
       if (c > maxC) maxC = c;
-      const addr = XLSX.utils.encode_cell({r, c});
+      const addr = encodeSpreadsheetCell({r, c});
       const evaluated = evalMap[k];
 
-      const xcell: XLSX.CellObject = {t: 's', v: ''};
+      const xcell: SpreadsheetCellObject = {t: 's', v: ''};
       if (cell.raw.startsWith('=')) {
         xcell.f = cell.raw.slice(1);
         if (evaluated && typeof evaluated.value === 'number') {
@@ -287,7 +300,7 @@ export function workbookToXlsxBytes(
     }
 
     ws['!ref'] = hasAny
-      ? XLSX.utils.encode_range({s: {r: 0, c: 0}, e: {r: maxR, c: maxC}})
+      ? encodeSpreadsheetRange({s: {r: 0, c: 0}, e: {r: maxR, c: maxC}})
       : 'A1:A1';
 
     if (sheet.merges.length > 0) {
@@ -297,17 +310,16 @@ export function workbookToXlsxBytes(
       }));
     }
 
-    const cols: XLSX.ColInfo[] = [];
+    const cols: SpreadsheetColInfo[] = [];
     for (let c = 0; c <= maxC; c++) {
       cols.push({wpx: sheet.colWidths[c] ?? DEFAULT_COL_WIDTH});
     }
     ws['!cols'] = cols;
 
-    XLSX.utils.book_append_sheet(xwb, ws, sheet.name.slice(0, 31) || 'Sheet1');
+    appendSpreadsheetSheet(xwb, ws, sheet.name.slice(0, 31) || 'Sheet1');
   }
 
-  const out = XLSX.write(xwb, {type: 'array', bookType}) as ArrayBuffer | Uint8Array;
-  return out instanceof Uint8Array ? out : new Uint8Array(out);
+  return writeSpreadsheetBytes(xwb, bookType);
 }
 
 /**

@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist dev-dist server.js",
-    "lint": "tsc --noEmit",
+    "lint": "node scripts/check-public-assets.mjs && tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
@@ -61,6 +61,7 @@
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitest/coverage-v8": "^5.1.1",
     "autoprefixer": "^10.4.21",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",

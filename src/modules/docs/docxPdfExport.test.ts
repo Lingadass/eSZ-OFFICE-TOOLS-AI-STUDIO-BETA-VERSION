@@ -8,12 +8,11 @@ import {PDFDict, PDFDocument, PDFName, PDFRef} from 'pdf-lib';
 import {describe, it} from 'vitest';
 import {htmlToPdfBytes} from './docsPure';
 import {DEFAULT_DOC_LAYOUT, type DocPageLayout} from './docsTypes';
+import {exportHtmlToDocxBytes} from './docxExport';
 import {importDocxToHtml} from './docxImport';
 import {buildEmbeddedFontFaceCss, resolveBundledPdfFontFamily} from './pdfFonts';
 
 const FIXTURES_DIR = path.resolve(process.cwd(), 'tests/fixtures');
-const VELAVAN_ORIG_FIXTURE = path.join(FIXTURES_DIR, 'VELAVAN_FRONT_PAGE_FOR_INTERSHIP.docx');
-const VELAVAN_RESAVED_FIXTURE = path.join(FIXTURES_DIR, 'VELAVAN_FRONT_PAGE_FOR.docx');
 const CALIBRI_FIXTURE = path.join(FIXTURES_DIR, 'calibri-sample.docx');
 
 // Valid 4x4 PNG (red/blue square)
@@ -424,15 +423,32 @@ describe('Step D: Embedded-font PDF export (no StandardFonts / Helvetica)', () =
     assert.ok(pageTexts.join(' ').trim().length > 10, 'Expected extractable selectable text');
   });
 
-  const hasVelavanFixtures =
-    fs.existsSync(VELAVAN_ORIG_FIXTURE) && fs.existsSync(VELAVAN_RESAVED_FIXTURE);
-
-  it.skipIf(!hasVelavanFixtures)(
-    'exports both user-supplied Velavan fixtures with embedded Liberation Serif, 2 pages, logo image, and certificate on page 2',
+  it(
+    'exports both original and losslessly re-saved synthetic two-page fixtures with embedded Liberation Serif, 2 pages, logo image, and certificate on page 2',
     async () => {
-      for (const fixturePath of [VELAVAN_ORIG_FIXTURE, VELAVAN_RESAVED_FIXTURE]) {
-        const raw = fs.readFileSync(fixturePath);
-        const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+      const origBuf = await buildVelavanStyleTwoPageDocx();
+      const origImport = await importDocxToHtml(origBuf);
+      const origLayout: DocPageLayout = {
+        ...DEFAULT_DOC_LAYOUT,
+        ...origImport.layoutPatch,
+      };
+      const resavedBytes = await exportHtmlToDocxBytes(
+        origImport.html,
+        origLayout,
+        [],
+        origBuf,
+      );
+      const resavedBuf = resavedBytes.buffer.slice(
+        resavedBytes.byteOffset,
+        resavedBytes.byteOffset + resavedBytes.byteLength,
+      ) as ArrayBuffer;
+
+      const cases: Array<{label: string; buf: ArrayBuffer}> = [
+        {label: 'synthetic-original.docx', buf: origBuf},
+        {label: 'synthetic-resaved.docx', buf: resavedBuf},
+      ];
+
+      for (const {label, buf} of cases) {
         const imported = await importDocxToHtml(buf);
         const layout: DocPageLayout = {
           ...DEFAULT_DOC_LAYOUT,
@@ -440,27 +456,27 @@ describe('Step D: Embedded-font PDF export (no StandardFonts / Helvetica)', () =
         };
         const pdfBytes = await htmlToPdfBytes(
           imported.html,
-          path.basename(fixturePath, '.docx'),
+          path.basename(label, '.docx'),
           layout,
         );
 
         const info = await inspectPdfStructure(pdfBytes);
-        assert.equal(info.pageCount, 2, `${path.basename(fixturePath)}: expected 2 pages`);
+        assert.equal(info.pageCount, 2, `${label}: expected 2 pages`);
         assert.ok(
           info.baseFonts.some((f) => /LiberationSerif/i.test(f)),
-          `${path.basename(fixturePath)}: expected LiberationSerif, got ${info.baseFonts.join(', ')}`,
+          `${label}: expected LiberationSerif, got ${info.baseFonts.join(', ')}`,
         );
         assert.ok(
           !info.baseFonts.some((f) => /Helvetica/i.test(f)),
-          `${path.basename(fixturePath)}: Helvetica must not be used`,
+          `${label}: Helvetica must not be used`,
         );
         assert.equal(info.unembeddedFontNames.length, 0);
-        assert.ok(info.imageCountTotal >= 1, `${path.basename(fixturePath)}: expected logo image`);
+        assert.ok(info.imageCountTotal >= 1, `${label}: expected logo image`);
 
         const pageTexts = await extractPdfTextPerPage(pdfBytes);
         assert.ok(
           /CERTIFICATE/i.test(pageTexts[1] ?? ''),
-          `${path.basename(fixturePath)}: expected certificate on page 2`,
+          `${label}: expected certificate on page 2`,
         );
 
         if (hasCommand('pdffonts') && hasCommand('pdfimages') && hasCommand('pdftotext')) {

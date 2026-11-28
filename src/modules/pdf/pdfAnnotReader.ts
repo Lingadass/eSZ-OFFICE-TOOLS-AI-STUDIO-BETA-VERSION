@@ -178,7 +178,11 @@ export async function readPdfAnnotationsFromBytes(
 
   for (let pageIdx = 0; pageIdx < pages.length; pageIdx++) {
     const page = pages[pageIdx];
-    const {width: pageW, height: pageH} = page.getSize();
+    const cropBox = page.getCropBox();
+    const originX = cropBox.x;
+    const originY = cropBox.y;
+    const pageW = cropBox.width;
+    const pageH = cropBox.height;
     const rotation = normalizeRotation(page.getRotation().angle);
     const annots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
     if (!annots) continue;
@@ -235,7 +239,7 @@ export async function readPdfAnnotationsFromBytes(
 
       const rectNums = readPdfNumberArray(doc, dict.get(PDFName.of('Rect')));
       if (rectNums.length < 4) continue;
-      const box = pdfRectToDisplayRect(rectNums, pageW, pageH, rotation);
+      const box = pdfRectToDisplayRect(rectNums, pageW, pageH, rotation, originX, originY);
 
       const cNums = readPdfNumberArray(doc, dict.get(PDFName.of('C')));
       const icNums = readPdfNumberArray(doc, dict.get(PDFName.of('IC')));
@@ -284,7 +288,7 @@ export async function readPdfAnnotationsFromBytes(
       if (tool === 'highlight' || tool === 'underline' || tool === 'strikethrough' || tool === 'squiggly') {
         const qpNums = readPdfNumberArray(doc, dict.get(PDFName.of('QuadPoints')));
         if (qpNums.length >= 8) {
-          item.quadPoints = pdfQuadPointsToDisplayQuads(qpNums, pageW, pageH, rotation);
+          item.quadPoints = pdfQuadPointsToDisplayQuads(qpNums, pageW, pageH, rotation, originX, originY);
         }
       }
 
@@ -292,8 +296,8 @@ export async function readPdfAnnotationsFromBytes(
       if (tool === 'line' || tool === 'arrow') {
         const lNums = readPdfNumberArray(doc, dict.get(PDFName.of('L')));
         if (lNums.length >= 4) {
-          item.startPoint = pdfPagePointToDisplayPoint({x: lNums[0], y: lNums[1]}, pageW, pageH, rotation);
-          item.endPoint = pdfPagePointToDisplayPoint({x: lNums[2], y: lNums[3]}, pageW, pageH, rotation);
+          item.startPoint = pdfPagePointToDisplayPoint({x: lNums[0], y: lNums[1]}, pageW, pageH, rotation, originX, originY);
+          item.endPoint = pdfPagePointToDisplayPoint({x: lNums[2], y: lNums[3]}, pageW, pageH, rotation, originX, originY);
         }
         const leArr = dict.lookupMaybe(PDFName.of('LE'), PDFArray);
         if (leArr && leArr.size() >= 2) {
@@ -309,7 +313,7 @@ export async function readPdfAnnotationsFromBytes(
           const firstStroke = readPdfNumberArray(doc, inkList.get(0));
           const pts: PdfPoint[] = [];
           for (let j = 0; j + 1 < firstStroke.length; j += 2) {
-            pts.push(pdfPagePointToDisplayPoint({x: firstStroke[j], y: firstStroke[j + 1]}, pageW, pageH, rotation));
+            pts.push(pdfPagePointToDisplayPoint({x: firstStroke[j], y: firstStroke[j + 1]}, pageW, pageH, rotation, originX, originY));
           }
           if (pts.length > 1) item.points = pts;
         }
@@ -320,7 +324,7 @@ export async function readPdfAnnotationsFromBytes(
         const vNums = readPdfNumberArray(doc, dict.get(PDFName.of('Vertices')));
         const pts: PdfPoint[] = [];
         for (let j = 0; j + 1 < vNums.length; j += 2) {
-          pts.push(pdfPagePointToDisplayPoint({x: vNums[j], y: vNums[j + 1]}, pageW, pageH, rotation));
+          pts.push(pdfPagePointToDisplayPoint({x: vNums[j], y: vNums[j + 1]}, pageW, pageH, rotation, originX, originY));
         }
         if (pts.length >= 2) item.points = pts;
       }
@@ -331,7 +335,7 @@ export async function readPdfAnnotationsFromBytes(
         if (clNums.length >= 4) {
           const pts: PdfPoint[] = [];
           for (let j = 0; j + 1 < clNums.length; j += 2) {
-            pts.push(pdfPagePointToDisplayPoint({x: clNums[j], y: clNums[j + 1]}, pageW, pageH, rotation));
+            pts.push(pdfPagePointToDisplayPoint({x: clNums[j], y: clNums[j + 1]}, pageW, pageH, rotation, originX, originY));
           }
           item.leaderPoints = pts.slice(0, 2);
         }
