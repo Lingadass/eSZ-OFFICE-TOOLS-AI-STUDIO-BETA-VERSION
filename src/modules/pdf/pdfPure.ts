@@ -14,7 +14,17 @@ import type {
   PdfPageTextClearance,
   PdfWatermarkConfig,
 } from './pdfTypes';
+import {migratePdfAnnotation} from './pdfTypes';
 import {computeOverlayLayoutForPage} from './pdfOverlayLayout';
+import {
+  computeDistanceMeasurement,
+  computePolygonAreaPerimeter,
+  displayPointToPdfPagePoint,
+  displayQuadsToPdfQuadPoints,
+  displayRectToPdfRect,
+} from './pdfCoordUtils';
+import {normalizeRotation} from './pdfViewerUtils';
+import {PdfFontManager} from '../docs/pdfFonts';
 
 export function parsePageRange(spec: string, totalPages: number): number[] {
   if (totalPages <= 0) return [];
@@ -374,55 +384,133 @@ export async function bakeAnnotationsAndOverlays(
 
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontManager = new PdfFontManager(doc, 'Liberation Sans');
   const pages = doc.getPages();
 
   const measureWidth = (text: string, fontSize: number, bold = false) =>
     (bold ? boldFont : font).widthOfTextAtSize(text, fontSize);
 
+  const normalizedAnns = annotations
+    .map((a, idx) => migratePdfAnnotation(a, idx + 1))
+    .sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+
   for (let pageIdx = 0; pageIdx < totalPages; pageIdx++) {
     const page = pages[pageIdx];
     const {width, height} = page.getSize();
+    const rotation = normalizeRotation(page.getRotation().angle);
 
-    // 1. Page-level annotations
-    const pageAnns = annotations.filter((a) => a.pageIndex === pageIdx);
+    // 1. Page-level annotations (flattened permanently into page content stream)
+    const pageAnns = normalizedAnns.filter((a) => a.pageIndex === pageIdx);
     for (const ann of pageAnns) {
-      const px = ann.x * width;
-      const pw = Math.max(4, ann.width * width);
-      const ph = Math.max(4, ann.height * height);
-      const py = height - (ann.y * height + ph);
+      const [rx1, ry1, rx2, ry2] = displayRectToPdfRect(
+        {x: ann.x, y: ann.y, width: ann.width, height: ann.height},
+        width,
+        height,
+        rotation,
+      );
+      const px = rx1;
+      const py = ry1;
+      const pw = Math.max(4, rx2 - rx1);
+      const ph = Math.max(4, ry2 - ry1);
       const color = hexToRgbColor(ann.color);
+      const hasFill = Boolean(ann.fillColor && ann.fillColor !== 'transparent');
+      const fillColor = hasFill ? hexToRgbColor(ann.fillColor!) : undefined;
+      const hasStroke = Boolean(ann.strokeColor && ann.strokeColor !== 'transparent');
+      const strokeColor = hasStroke ? hexToRgbColor(ann.strokeColor!) : color;
+      const sw = Math.max(1, ann.strokeWidth || 2);
+      const opacity = ann.opacity ?? 1;
+      const dashArray =
+        ann.strokeStyle === 'dashed'
+          ? [sw * 3, sw * 2]
+          : ann.strokeStyle === 'dotted'
+            ? [sw, sw * 1.8]
+            : undefined;
 
-      if (ann.tool === 'highlight') {
+      if (
+        ann.tool === 'highlight' ||
+        ann.tool === 'underline' ||
+        ann.tool === 'strikethrough' ||
+        ann.tool === 'squiggly'
+      ) {
+        const quads =
+          ann.quadPoints && ann.quadPoints.length > 0
+            ? ann.quadPoints
+            : ([
+                [
+                  ann.x,
+                  ann.y,
+                  ann.x + ann.width,
+                  ann.y,
+                  ann.x,
+                  ann.y + ann.height,
+                  ann.x + ann.width,
+                  ann.y + ann.height,
+                ],
+              ] as NonNullable<PdfAnnotationItem['quadPoints']>);
+        const pdfQuads = displayQuadsToPdfQuadPoints(quads, width, height, rotation);
+        for (let q = 0; q + 7 < pdfQuads.length; q += 8) {
+          const xs = [pdfQuads[q], pdfQuads[q + 2], pdfQuads[q + 4], pdfQuads[q + 6]];
+          const ys = [pdfQuads[q + 1], pdfQuads[q + 3], pdfQuads[q + 5], pdfQuads[q + 7]];
+          const qx1 = Math.min(...xs);
+          const qx2 = Math.max(...xs);
+          const qy1 = Math.min(...ys);
+          const qy2 = Math.max(...ys);
+
+          if (ann.tool === 'highlight') {
+            page.drawRectangle({
+              x: qx1,
+              y: qy1,
+              width: Math.max(2, qx2 - qx1),
+              height: Math.max(2, qy2 - qy1),
+              color,
+              opacity: ann.opacity ?? 0.35,
+            });
+          } else if (ann.tool === 'underline') {
+            page.drawLine({
+              start: {x: qx1, y: qy1 + 1.5},
+              end: {x: qx2, y: qy1 + 1.5},
+              thickness: Math.max(1.2, sw),
+              color,
+              opacity,
+            });
+          } else if (ann.tool === 'strikethrough') {
+            page.drawLine({
+              start: {x: qx1, y: (qy1 + qy2) / 2},
+              end: {x: qx2, y: (qy1 + qy2) / 2},
+              thickness: Math.max(1.2, sw),
+              color,
+              opacity,
+            });
+          } else if (ann.tool === 'squiggly') {
+            const step = 3.5;
+            let cx = qx1;
+            let sign = 1;
+            while (cx < qx2) {
+              const nx = Math.min(qx2, cx + step);
+              page.drawLine({
+                start: {x: cx, y: qy1 + 2 + sign * 1.4},
+                end: {x: nx, y: qy1 + 2 - sign * 1.4},
+                thickness: Math.max(1, sw * 0.8),
+                color,
+                opacity,
+              });
+              cx = nx;
+              sign *= -1;
+            }
+          }
+        }
+      } else if (ann.tool === 'rect' || ann.tool === 'rounded-rect' || ann.tool === 'cloud') {
         page.drawRectangle({
           x: px,
           y: py,
           width: pw,
           height: ph,
-          color,
-          opacity: ann.opacity ?? 0.35,
-        });
-      } else if (ann.tool === 'underline') {
-        page.drawLine({
-          start: {x: px, y: py + 2},
-          end: {x: px + pw, y: py + 2},
-          thickness: Math.max(1.5, ann.strokeWidth || 2),
-          color,
-        });
-      } else if (ann.tool === 'strikethrough') {
-        page.drawLine({
-          start: {x: px, y: py + ph / 2},
-          end: {x: px + pw, y: py + ph / 2},
-          thickness: Math.max(1.5, ann.strokeWidth || 2),
-          color,
-        });
-      } else if (ann.tool === 'rect') {
-        page.drawRectangle({
-          x: px,
-          y: py,
-          width: pw,
-          height: ph,
-          borderColor: color,
-          borderWidth: Math.max(1.5, ann.strokeWidth || 2),
+          color: fillColor,
+          opacity: fillColor ? opacity : undefined,
+          borderColor: hasStroke ? strokeColor : undefined,
+          borderWidth: hasStroke ? sw : 0,
+          borderOpacity: opacity,
+          borderDashArray: dashArray,
         });
       } else if (ann.tool === 'ellipse') {
         page.drawEllipse({
@@ -430,46 +518,162 @@ export async function bakeAnnotationsAndOverlays(
           y: py + ph / 2,
           xScale: pw / 2,
           yScale: ph / 2,
-          borderColor: color,
-          borderWidth: Math.max(1.5, ann.strokeWidth || 2),
+          color: fillColor,
+          opacity: fillColor ? opacity : undefined,
+          borderColor: hasStroke ? strokeColor : undefined,
+          borderWidth: hasStroke ? sw : 0,
+          borderOpacity: opacity,
+          borderDashArray: dashArray,
         });
-      } else if (ann.tool === 'arrow') {
-        const startX = px;
-        const startY = height - ann.y * height;
-        const endX = (ann.x + ann.width) * width;
-        const endY = height - (ann.y + ann.height) * height;
+      } else if (ann.tool === 'line' || ann.tool === 'arrow' || ann.tool === 'measure-distance') {
+        const sp = ann.startPoint ?? {x: ann.x, y: ann.y};
+        const ep = ann.endPoint ?? {x: ann.x + ann.width, y: ann.y + ann.height};
+        const p1 = displayPointToPdfPagePoint(sp, width, height, rotation);
+        const p2 = displayPointToPdfPagePoint(ep, width, height, rotation);
         page.drawLine({
-          start: {x: startX, y: startY},
-          end: {x: endX, y: endY},
-          thickness: Math.max(2, ann.strokeWidth || 2),
-          color,
+          start: p1,
+          end: p2,
+          thickness: sw,
+          color: strokeColor,
+          opacity,
+          dashArray,
         });
-      } else if (ann.tool === 'freehand' && ann.points && ann.points.length > 1) {
-        for (let i = 1; i < ann.points.length; i++) {
-          const prev = ann.points[i - 1];
-          const curr = ann.points[i];
+        const endStyle = ann.lineEndEnd ?? (ann.tool === 'arrow' ? 'arrow' : 'none');
+        if (endStyle === 'arrow') {
+          const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+          const headLen = Math.max(7, sw * 3.2);
           page.drawLine({
-            start: {x: prev.x * width, y: height - prev.y * height},
-            end: {x: curr.x * width, y: height - curr.y * height},
-            thickness: Math.max(1.5, ann.strokeWidth || 2),
-            color,
-            opacity: ann.opacity ?? 1,
+            start: p2,
+            end: {
+              x: p2.x + Math.cos(angle - Math.PI * 0.82) * headLen,
+              y: p2.y + Math.sin(angle - Math.PI * 0.82) * headLen,
+            },
+            thickness: sw,
+            color: strokeColor,
+            opacity,
+          });
+          page.drawLine({
+            start: p2,
+            end: {
+              x: p2.x + Math.cos(angle + Math.PI * 0.82) * headLen,
+              y: p2.y + Math.sin(angle + Math.PI * 0.82) * headLen,
+            },
+            thickness: sw,
+            color: strokeColor,
+            opacity,
           });
         }
-      } else if (ann.tool === 'text' && ann.text) {
-        const safe = ann.text.replace(/[^\x20-\x7E]/g, ' ');
-        page.drawText(safe, {
-          x: px,
-          y: height - ann.y * height - 14,
-          size: 12,
-          font,
-          color,
-        });
+        if (ann.tool === 'measure-distance') {
+          const {formatted} = computeDistanceMeasurement(sp, ep, width, height, ann.measureScale);
+          page.drawText((ann.text || formatted).replace(/[^\x20-\x7E]/g, ' '), {
+            x: (p1.x + p2.x) / 2 - 18,
+            y: (p1.y + p2.y) / 2 + 5,
+            size: 9,
+            font: boldFont,
+            color: strokeColor,
+          });
+        }
+      } else if (
+        (ann.tool === 'polygon' || ann.tool === 'polyline' || ann.tool === 'measure-area') &&
+        ann.points &&
+        ann.points.length > 1
+      ) {
+        const pts = ann.points.map((p) => displayPointToPdfPagePoint(p, width, height, rotation));
+        for (let i = 1; i < pts.length; i++) {
+          page.drawLine({
+            start: pts[i - 1],
+            end: pts[i],
+            thickness: sw,
+            color: strokeColor,
+            opacity,
+            dashArray,
+          });
+        }
+        if (ann.tool !== 'polyline' && pts.length >= 3) {
+          page.drawLine({
+            start: pts[pts.length - 1],
+            end: pts[0],
+            thickness: sw,
+            color: strokeColor,
+            opacity,
+            dashArray,
+          });
+        }
+        if (ann.tool === 'measure-area' && ann.points.length >= 3) {
+          const {formatted} = computePolygonAreaPerimeter(ann.points, width, height, ann.measureScale);
+          page.drawText((ann.text || formatted).replace(/[^\x20-\x7E]/g, ' '), {
+            x: px + pw / 2 - 28,
+            y: py + ph / 2,
+            size: 9,
+            font: boldFont,
+            color: strokeColor,
+          });
+        }
+      } else if (
+        (ann.tool === 'freehand' || ann.tool === 'highlighter-pen') &&
+        ann.points &&
+        ann.points.length > 1
+      ) {
+        for (let i = 1; i < ann.points.length; i++) {
+          const prev = displayPointToPdfPagePoint(ann.points[i - 1], width, height, rotation);
+          const curr = displayPointToPdfPagePoint(ann.points[i], width, height, rotation);
+          page.drawLine({
+            start: prev,
+            end: curr,
+            thickness: Math.max(1.5, sw),
+            color: strokeColor,
+            opacity: ann.tool === 'highlighter-pen' ? ann.opacity ?? 0.38 : opacity,
+          });
+        }
+      } else if ((ann.tool === 'text' || ann.tool === 'callout') && (ann.text || ann.tool === 'callout')) {
+        let embeddedFont: PDFFont = font;
+        try {
+          embeddedFont = await fontManager.getFont(ann.fontFamily, Boolean(ann.bold), Boolean(ann.italic));
+        } catch {
+          embeddedFont = ann.bold ? boldFont : font;
+        }
+        if (ann.tool === 'callout' && ann.leaderPoints && ann.leaderPoints.length >= 2) {
+          const lp0 = displayPointToPdfPagePoint(ann.leaderPoints[0], width, height, rotation);
+          const lp1 = displayPointToPdfPagePoint(ann.leaderPoints[1], width, height, rotation);
+          const attach = {x: lp1.x < px ? px : px + pw, y: py + ph / 2};
+          page.drawLine({start: attach, end: lp1, thickness: sw, color: strokeColor, opacity});
+          page.drawLine({start: lp1, end: lp0, thickness: sw, color: strokeColor, opacity});
+        }
+        if (fillColor || (hasStroke && ann.tool === 'callout')) {
+          page.drawRectangle({
+            x: px,
+            y: py,
+            width: pw,
+            height: ph,
+            color: fillColor,
+            borderColor: hasStroke ? strokeColor : undefined,
+            borderWidth: hasStroke ? sw : 0,
+            opacity,
+          });
+        }
+        const fontSize = Math.max(6, Math.min(96, ann.fontSize ?? 12));
+        const safe = fontManager.sanitizeTextForFont(ann.text || '', embeddedFont);
+        const lines = wrapLine(safe, embeddedFont, fontSize, Math.max(30, pw - 8));
+        const lh = fontSize * (ann.lineHeight ?? 1.35);
+        let curY = py + ph - fontSize - 2;
+        for (const line of lines) {
+          if (line) {
+            page.drawText(line, {
+              x: px + 4,
+              y: curY,
+              size: fontSize,
+              font: embeddedFont,
+              color,
+              opacity,
+            });
+          }
+          curY -= lh;
+        }
       } else if (ann.tool === 'sticky') {
         const noteText = (ann.text || 'Note').replace(/[^\x20-\x7E]/g, ' ');
         const boxW = Math.min(180, Math.max(110, pw));
         const boxH = Math.min(90, Math.max(46, ph));
-        const boxY = Math.max(12, height - ann.y * height - boxH);
+        const boxY = Math.max(12, py + ph - boxH);
         page.drawRectangle({
           x: px,
           y: boxY,
@@ -479,7 +683,7 @@ export async function bakeAnnotationsAndOverlays(
           borderColor: rgb(0.85, 0.65, 0.08),
           borderWidth: 1,
         });
-        page.drawText(noteText.slice(0, 80), {
+        page.drawText(noteText.slice(0, 120), {
           x: px + 6,
           y: boxY + boxH - 16,
           size: 9,
@@ -487,8 +691,9 @@ export async function bakeAnnotationsAndOverlays(
           color: rgb(0.15, 0.15, 0.15),
           maxWidth: boxW - 12,
         });
-      } else if (ann.tool === 'stamp' && ann.text) {
-        const label = ann.text.toUpperCase().replace(/[^\x20-\x7E]/g, ' ');
+      } else if (ann.tool === 'stamp' && !ann.imageDataUrl && ann.text) {
+        const lines = ann.text.split('\n').map((l) => l.replace(/[^\x20-\x7E]/g, ' '));
+        const label = (lines[0] || 'STAMP').toUpperCase();
         const boxW = Math.max(110, pw);
         const boxH = Math.max(32, ph);
         const textW = boldFont.widthOfTextAtSize(label, 13);
@@ -499,16 +704,28 @@ export async function bakeAnnotationsAndOverlays(
           height: boxH,
           borderColor: color,
           borderWidth: 2,
-          opacity: 0.85,
+          borderOpacity: ann.opacity ?? 0.85,
         });
         page.drawText(label, {
           x: px + Math.max(8, (boxW - textW) / 2),
-          y: py + Math.max(10, (boxH - 10) / 2),
+          y: py + (lines[1] ? boxH * 0.5 : Math.max(10, (boxH - 10) / 2)),
           size: 13,
           font: boldFont,
           color,
+          opacity: ann.opacity ?? 0.9,
         });
-      } else if ((ann.tool === 'image' || ann.tool === 'signature') && ann.imageDataUrl) {
+        if (lines[1]) {
+          const subW = font.widthOfTextAtSize(lines[1], 8);
+          page.drawText(lines[1], {
+            x: px + Math.max(6, (boxW - subW) / 2),
+            y: py + boxH * 0.18,
+            size: 8,
+            font,
+            color,
+            opacity: ann.opacity ?? 0.9,
+          });
+        }
+      } else if ((ann.tool === 'image' || ann.tool === 'signature' || ann.tool === 'stamp') && ann.imageDataUrl) {
         try {
           const {bytes, isPng} = dataUrlToUint8Array(ann.imageDataUrl);
           const embedded = isPng ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
@@ -517,6 +734,7 @@ export async function bakeAnnotationsAndOverlays(
             y: py,
             width: pw,
             height: ph,
+            opacity,
           });
         } catch {
           // Skip invalid image data URL

@@ -2,12 +2,11 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {
-  ArrowUpRight,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Circle,
   Columns2,
   Download,
   Eye,
@@ -16,15 +15,13 @@ import {
   FileText,
   Hand,
   Hash,
-  Highlighter,
   Layers,
   Lock,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Moon,
-  MousePointer2,
   PanelLeft,
-  Pencil,
   PenTool,
   Presentation,
   Printer,
@@ -34,14 +31,8 @@ import {
   ScanText,
   ScrollText,
   Search,
-  Square,
-  Stamp,
   Star,
-  StickyNote,
-  Strikethrough,
   Sun,
-  Type,
-  Underline,
   Undo2,
   Wand2,
   X,
@@ -59,17 +50,23 @@ import {formatBytes} from '../../core/storage/fileRules';
 import {useWorkspaceStore} from '../../core/workspace/useWorkspaceStore';
 import {ViewModeMobileBar, ViewModeToolbar} from '../../shell/ViewModeToolbar';
 import {ensurePdfJsWorker, ensureValidPdfBytes} from './pdfEngine';
-import {bakeAnnotationsAndOverlays} from './pdfPure';
+import {savePdfHybrid} from './pdfAnnotWriter';
+import {readPdfAnnotationsFromBytes} from './pdfAnnotReader';
 import type {
   PdfAnnotationItem,
-  PdfAnnotationTool,
   PdfHeaderFooterConfig,
   PdfLayoutMode,
   PdfPageNumberConfig,
+  PdfSaveMode,
   PdfWatermarkConfig,
   PdfZoomMode,
 } from './pdfTypes';
 import {PdfViewerCanvas} from './PdfViewerCanvas';
+import {PdfToolRail} from './PdfToolRail';
+import {PdfPropertyBar} from './PdfPropertyBar';
+import {PdfCommentsPanel} from './PdfCommentsPanel';
+import {useEditStore} from './useEditStore';
+import {PDF_TOOL_HINTS} from './pdfEditStrings';
 import {
   type PdfOutlineItem,
   type PdfPageBaseSize,
@@ -336,28 +333,6 @@ const VirtualizedSidebarThumbnails: React.FC<{
 );
 VirtualizedSidebarThumbnails.displayName = 'VirtualizedSidebarThumbnails';
 
-const TOOL_ITEMS: Array<{
-  id: PdfAnnotationTool;
-  label: string;
-  Icon: React.FC<{className?: string}>;
-}> = [
-  {id: 'select', label: 'Select', Icon: MousePointer2},
-  {id: 'highlight', label: 'Highlight', Icon: Highlighter},
-  {id: 'underline', label: 'Underline', Icon: Underline},
-  {id: 'strikethrough', label: 'Strike', Icon: Strikethrough},
-  {id: 'sticky', label: 'Note', Icon: StickyNote},
-  {id: 'freehand', label: 'Draw', Icon: Pencil},
-  {id: 'rect', label: 'Box', Icon: Square},
-  {id: 'ellipse', label: 'Oval', Icon: Circle},
-  {id: 'arrow', label: 'Arrow', Icon: ArrowUpRight},
-  {id: 'text', label: 'Text', Icon: Type},
-  {id: 'stamp', label: 'Stamp', Icon: Stamp},
-  {id: 'image', label: 'Image', Icon: FileImage},
-  {id: 'redact', label: 'Redact', Icon: EyeOff},
-];
-
-const STAMP_PRESETS = ['APPROVED', 'CONFIDENTIAL', 'DRAFT', 'REVIEWED', 'FINAL'];
-
 const PdfModule: React.FC<OfficeModuleProps> = ({
   tab,
   mode,
@@ -379,7 +354,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const saveMenuRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const zoomHydratedFileIdRef = useRef<string | null>(null);
@@ -440,15 +415,21 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
   const [searchIdx, setSearchIdx] = useState(0);
   const [searching, setSearching] = useState(false);
 
-  // Annotation & overlay state
-  const [activeTool, setActiveTool] = useState<PdfAnnotationTool>('select');
-  const [toolColor, setToolColor] = useState('#FACC15');
-  const [toolOpacity, setToolOpacity] = useState(0.9);
-  const [toolStrokeWidth, setToolStrokeWidth] = useState(2);
-  const [pendingStampText, setPendingStampText] = useState('APPROVED');
-  const [pendingImageDataUrl, setPendingImageDataUrl] = useState<string | null>(null);
-  const [annotations, setAnnotations] = useState<PdfAnnotationItem[]>([]);
-  const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null);
+  // Phase 0/1 Edit Store subscription (per-document annotations, >=150-step undo/redo, active tool)
+  const editDoc = useEditStore((s) => s.docs[tab.fileId]);
+  const annotations = useMemo(
+    () => editDoc?.history.present.annotations ?? [],
+    [editDoc?.history.present.annotations],
+  );
+  const activeTool = editDoc?.activeTool ?? 'select';
+  const editCanUndo = (editDoc?.history.past.length ?? 0) > 0;
+  const editCanRedo = (editDoc?.history.future.length ?? 0) > 0;
+  const editDirty = Boolean(editDoc?.dirty);
+
+  // Comments side panel & Save mode dropdown
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null);
+  const [saveMenuOpen, setSaveMenuOpen] = useState(false);
 
   // Overlays studio modal (Page Numbers / Header & Footer / Watermark with live preview)
   const [overlaysModal, setOverlaysModal] = useState<{open: boolean; tab: PdfOverlayTab}>({
@@ -515,7 +496,31 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     currentPage,
   };
 
-  // Load binary blob for this tab
+  // Load persisted PDF editing defaults & custom stamps from IndexedDB once
+  useEffect(() => {
+    void useEditStore.getState().loadPersistedPrefs();
+  }, []);
+
+  // Sync edit store dirty flag to workspace tab dirty indicator
+  useEffect(() => {
+    if (isEditing && editDirty) {
+      markTabDirty(tab.fileId, true);
+    }
+  }, [isEditing, editDirty, markTabDirty, tab.fileId]);
+
+  // Close Save menu on outside click
+  useEffect(() => {
+    if (!saveMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (saveMenuRef.current && !saveMenuRef.current.contains(e.target as Node)) {
+        setSaveMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [saveMenuOpen]);
+
+  // Load binary blob for this tab and hydrate editable PDF annotations
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -524,7 +529,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     setPasswordError(null);
     setPasswordInput('');
     setShowPassword(false);
-    setAnnotations([]);
+    useEditStore.getState().resetDoc(tab.fileId);
     setPast([]);
     setFuture([]);
     setSearchMatches([]);
@@ -541,6 +546,18 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         const blobToUse = rawBlob ?? new Blob([''], {type: 'application/pdf'});
         const validBytes = await ensureValidPdfBytes(blobToUse, tab.name);
         if (cancelled) return;
+
+        // Hydrate editable PDF annotations (both eSZ lossless & standard ISO 32000 third-party annotations)
+        try {
+          const imported = await readPdfAnnotationsFromBytes(validBytes);
+          if (!cancelled) {
+            useEditStore.getState().hydratePdfAnnotations(tab.fileId, imported);
+          }
+        } catch {
+          if (!cancelled) {
+            useEditStore.getState().hydratePdfAnnotations(tab.fileId, []);
+          }
+        }
 
         // Keep upgraded PDF bytes purely in memory on open so view mode never writes or changes updatedAt.
         setPdfBytes(validBytes);
@@ -606,14 +623,17 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
   // Reset edit-only drawers/tools whenever switching into read-only view mode
   useEffect(() => {
     if (!isEditing) {
-      setActiveTool('select');
-      setSelectedAnnotationId(null);
+      const store = useEditStore.getState();
+      store.setActiveTool(tab.fileId, 'select');
+      store.clearSelection(tab.fileId);
+      store.cancelFormatPainter(tab.fileId);
+      setSaveMenuOpen(false);
       setOverlaysModal((m) => ({...m, open: false}));
       setOrganizeOpen(false);
       setFormsModal((m) => ({...m, open: false}));
       setSecurityModal((m) => ({...m, open: false}));
     }
-  }, [isEditing]);
+  }, [isEditing, tab.fileId]);
 
   // Parse pdfBytes with pdf.js whenever bytes or activePassword changes
   useEffect(() => {
@@ -726,34 +746,41 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
   const hasActiveOverlays = watermark.enabled || headerFooter.enabled || pageNumbers.enabled;
 
-  // Persist current PDF bytes (baking any pending non-redaction annotations/overlays)
+  // Persist current PDF bytes using Hybrid Save Pipeline (default: 'editable' real PDF annotations)
   const commitSaveToVault = useCallback(
-    async (silent = false) => {
+    async (silent = false, saveMode: PdfSaveMode = 'editable') => {
       if (mode !== 'edit') return;
       const state = latestStateRef.current;
       if (!state.pdfBytes) return;
 
+      const storeState = useEditStore.getState();
+      const docEdit = storeState.docs[tab.fileId];
+      const currentAnns = docEdit?.history.present.annotations ?? [];
       const overlaysActive =
         state.watermark.enabled || state.headerFooter.enabled || state.pageNumbers.enabled;
-      const bakeableAnns = state.annotations.filter((a) => a.tool !== 'redact');
-      const remainingRedacts = state.annotations.filter((a) => a.tool === 'redact');
+      const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+      const remainingRedacts = currentAnns.filter((a) => a.tool === 'redact');
+      const needsRewrite = Boolean(docEdit?.dirty) || overlaysActive || saveMode === 'flattened';
 
       let outputBytes = state.pdfBytes;
-      if (bakeableAnns.length > 0 || overlaysActive) {
+      if (needsRewrite) {
         try {
           if (activePassword) {
-            // Encrypted PDFs cannot be modified directly by pdf-lib without decrypting first
             if (!silent) {
-              pushToast('Remove password protection first to embed new annotations.', 'warning');
+              pushToast('Remove password protection first to save annotations into this PDF.', 'warning');
             }
           } else {
-            outputBytes = await bakeAnnotationsAndOverlays(state.pdfBytes, bakeableAnns, {
+            outputBytes = await savePdfHybrid(state.pdfBytes, bakeableAnns, {
+              mode: saveMode,
               watermark: state.watermark,
               headerFooter: state.headerFooter,
               pageNumbers: state.pageNumbers,
             });
             setPdfBytes(outputBytes);
-            setAnnotations(remainingRedacts);
+            if (saveMode === 'flattened') {
+              storeState.replaceAnnotations(tab.fileId, remainingRedacts, false);
+            }
+            storeState.markClean(tab.fileId);
             if (overlaysActive) {
               setWatermark((w) => ({...w, enabled: false}));
               setHeaderFooter((h) => ({...h, enabled: false}));
@@ -762,7 +789,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           }
         } catch (err) {
           pushToast(
-            err instanceof Error ? err.message : 'Could not embed annotations into PDF.',
+            err instanceof Error ? err.message : 'Could not save annotations into PDF.',
             'error',
           );
           return;
@@ -777,27 +804,97 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         state.currentPage,
       );
       if (ok && !silent) {
-        pushToast('Saved PDF changes locally', 'success');
+        pushToast(
+          saveMode === 'flattened'
+            ? 'Saved flattened PDF locally'
+            : 'Saved editable PDF annotations locally',
+          'success',
+        );
       }
     },
     [mode, tab.fileId, tab.name, numPages, activePassword, saveTabBlob, pushToast],
   );
 
+  // Save a separate flattened copy into the local vault (keeps working document editable)
+  const handleSaveFlattenedCopy = useCallback(async () => {
+    setSaveMenuOpen(false);
+    const state = latestStateRef.current;
+    if (!state.pdfBytes) return;
+    if (activePassword) {
+      pushToast('Remove password protection first to create a flattened copy.', 'warning');
+      return;
+    }
+    try {
+      const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
+      const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+      const flatBytes = await savePdfHybrid(state.pdfBytes, bakeableAnns, {
+        mode: 'flattened',
+        watermark: state.watermark,
+        headerFooter: state.headerFooter,
+        pageNumbers: state.pageNumbers,
+      });
+      const base = tab.name.replace(/\.pdf$/i, '');
+      const copyName = `${base} (Flattened).pdf`;
+      await createFileFromBytes(copyName, 'pdf', flatBytes, fileRecord?.folderId ?? null, true);
+      pushToast(`Saved flattened copy "${copyName}"`, 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not generate flattened PDF copy.',
+        'error',
+      );
+    }
+  }, [activePassword, tab.fileId, tab.name, fileRecord?.folderId, createFileFromBytes, pushToast]);
+
+  // Export a flattened PDF file directly to the device (ideal for printing/sharing)
+  const handleExportFlattenedToDevice = useCallback(async () => {
+    setSaveMenuOpen(false);
+    const state = latestStateRef.current;
+    if (!state.pdfBytes) return;
+    try {
+      const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
+      const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+      const flatBytes = activePassword
+        ? state.pdfBytes
+        : await savePdfHybrid(state.pdfBytes, bakeableAnns, {
+            mode: 'flattened',
+            watermark: state.watermark,
+            headerFooter: state.headerFooter,
+            pageNumbers: state.pageNumbers,
+          });
+      const base = tab.name.replace(/\.pdf$/i, '');
+      const url = URL.createObjectURL(new Blob([new Uint8Array(flatBytes)], {type: 'application/pdf'}));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${base}-flattened.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      pushToast('Exported flattened PDF for print/sharing', 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not export flattened PDF.',
+        'error',
+      );
+    }
+  }, [activePassword, tab.fileId, tab.name, pushToast]);
+
   // Register binary save handler so WorkspaceView's 5s autosave and Export use it safely
   useEffect(() => {
-    registerBinarySaveHandler(tab.fileId, () => commitSaveToVault(true));
+    registerBinarySaveHandler(tab.fileId, () => commitSaveToVault(true, 'editable'));
     return () => {
       registerBinarySaveHandler(tab.fileId, null);
     };
   }, [tab.fileId, registerBinarySaveHandler, commitSaveToVault]);
 
-  // Snapshot helpers for Undo/Redo
+  // Snapshot helpers for whole-PDF binary Undo/Redo (Organize, Protect, Overlays)
   const pushSnapshot = useCallback(() => {
     if (!pdfBytes || mode !== 'edit') return;
-    setPast((prev) => [...prev.slice(-24), {bytes: pdfBytes, annotations}]);
+    const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
+    setPast((prev) => [...prev.slice(-24), {bytes: pdfBytes, annotations: currentAnns}]);
     setFuture([]);
     markTabDirty(tab.fileId, true);
-  }, [pdfBytes, annotations, markTabDirty, tab.fileId, mode]);
+  }, [pdfBytes, markTabDirty, tab.fileId, mode]);
 
   const handleApplyNewBytes = useCallback(
     (nextBytes: Uint8Array, summary: string, nextPassword?: string) => {
@@ -812,47 +909,41 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     [pushSnapshot, pushToast, mode],
   );
 
-  const handleAddAnnotation = useCallback(
-    (ann: PdfAnnotationItem) => {
-      if (mode !== 'edit') return;
-      pushSnapshot();
-      setAnnotations((prev) => [...prev, ann]);
-      if (ann.tool === 'stamp' || ann.tool === 'signature' || ann.tool === 'image') {
-        setActiveTool('select');
-      }
-    },
-    [pushSnapshot, mode],
-  );
-
-  const handleDeleteAnnotation = useCallback(
-    (id: string) => {
-      if (mode !== 'edit') return;
-      pushSnapshot();
-      setAnnotations((prev) => prev.filter((a) => a.id !== id));
-      setSelectedAnnotationId(null);
-    },
-    [pushSnapshot, mode],
-  );
-
   const handleUndo = useCallback(() => {
-    if (mode !== 'edit' || past.length === 0 || !pdfBytes) return;
+    if (mode !== 'edit') return;
+    const store = useEditStore.getState();
+    if (store.canUndoDoc(tab.fileId)) {
+      store.undo(tab.fileId);
+      markTabDirty(tab.fileId, true);
+      return;
+    }
+    if (past.length === 0 || !pdfBytes) return;
     const prev = past[past.length - 1];
-    setFuture((f) => [{bytes: pdfBytes, annotations}, ...f.slice(0, 24)]);
+    const currentAnns = store.docs[tab.fileId]?.history.present.annotations ?? [];
+    setFuture((f) => [{bytes: pdfBytes, annotations: currentAnns}, ...f.slice(0, 24)]);
     setPast((p) => p.slice(0, -1));
     setPdfBytes(prev.bytes);
-    setAnnotations(prev.annotations);
+    store.replaceAnnotations(tab.fileId, prev.annotations, false);
     markTabDirty(tab.fileId, true);
-  }, [mode, past, pdfBytes, annotations, markTabDirty, tab.fileId]);
+  }, [mode, past, pdfBytes, markTabDirty, tab.fileId]);
 
   const handleRedo = useCallback(() => {
-    if (mode !== 'edit' || future.length === 0 || !pdfBytes) return;
+    if (mode !== 'edit') return;
+    const store = useEditStore.getState();
+    if (store.canRedoDoc(tab.fileId)) {
+      store.redo(tab.fileId);
+      markTabDirty(tab.fileId, true);
+      return;
+    }
+    if (future.length === 0 || !pdfBytes) return;
     const next = future[0];
-    setPast((p) => [...p.slice(-24), {bytes: pdfBytes, annotations}]);
+    const currentAnns = store.docs[tab.fileId]?.history.present.annotations ?? [];
+    setPast((p) => [...p.slice(-24), {bytes: pdfBytes, annotations: currentAnns}]);
     setFuture((f) => f.slice(1));
     setPdfBytes(next.bytes);
-    setAnnotations(next.annotations);
+    store.replaceAnnotations(tab.fileId, next.annotations, false);
     markTabDirty(tab.fileId, true);
-  }, [mode, future, pdfBytes, annotations, markTabDirty, tab.fileId]);
+  }, [mode, future, pdfBytes, markTabDirty, tab.fileId]);
 
   const jumpToPage = useCallback(
     (pageNum: number) => {
@@ -902,7 +993,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     }
   }, []);
 
-  // Keyboard shortcuts (Ctrl/Cmd+S, Ctrl/Cmd+Z, Ctrl/Cmd+F, H hand tool, Presentation nav)
+  // Keyboard shortcuts (Viewer + full Phase 0/1 Edit shortcuts)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -910,6 +1001,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable);
 
       if (presentationMode) {
@@ -946,13 +1038,16 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         return;
       }
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      const mod = e.metaKey || e.ctrlKey;
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && keyLower === 's') {
         if (!isEditing) return;
         e.preventDefault();
-        void commitSaveToVault(false);
+        void commitSaveToVault(false, 'editable');
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      if (mod && keyLower === 'f') {
         e.preventDefault();
         setSearchOpen(true);
         window.setTimeout(() => {
@@ -961,19 +1056,144 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         }, 0);
         return;
       }
-      if (!inInput && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'h') {
+
+      if (inInput) return;
+
+      // H toggles Hand tool in both View and Edit modes
+      if (!mod && !e.altKey && keyLower === 'h') {
         e.preventDefault();
         setHandTool((prev) => {
           const next = !prev;
-          if (next) setActiveTool('select');
+          if (next) useEditStore.getState().setActiveTool(tab.fileId, 'select');
           return next;
         });
         return;
       }
-      if (isEditing && !inInput && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+
+      if (!isEditing) return;
+
+      const store = useEditStore.getState();
+      const docState = store.docs[tab.fileId];
+      const selIds = docState?.selectedIds ?? [];
+
+      // Undo / Redo (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)
+      if (mod && keyLower === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+        return;
+      }
+      if (mod && keyLower === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      // Copy / Cut / Paste / Duplicate / Select All / Group / Ungroup
+      if (mod && keyLower === 'c' && selIds.length > 0) {
+        e.preventDefault();
+        const count = store.copySelected(tab.fileId);
+        if (count > 0) pushToast(`Copied ${count} annotation${count > 1 ? 's' : ''}`, 'info');
+        return;
+      }
+      if (mod && keyLower === 'x' && selIds.length > 0) {
+        e.preventDefault();
+        store.cutSelected(tab.fileId);
+        return;
+      }
+      if (mod && keyLower === 'v' && (docState?.clipboard.length ?? 0) > 0) {
+        e.preventDefault();
+        store.pasteClipboard(tab.fileId, Math.max(0, currentPage - 1));
+        return;
+      }
+      if (mod && keyLower === 'd' && selIds.length > 0) {
+        e.preventDefault();
+        store.duplicateSelected(tab.fileId);
+        return;
+      }
+      if (mod && keyLower === 'a') {
+        const pageHasAnns = (docState?.history.present.annotations ?? []).some(
+          (a) => a.pageIndex === Math.max(0, currentPage - 1),
+        );
+        if (pageHasAnns) {
+          e.preventDefault();
+          store.selectAllOnPage(tab.fileId, Math.max(0, currentPage - 1));
+          return;
+        }
+      }
+      if (mod && keyLower === 'g' && selIds.length > 0) {
+        e.preventDefault();
+        if (e.shiftKey) store.ungroupSelected(tab.fileId);
+        else store.groupSelected(tab.fileId);
+        return;
+      }
+
+      if (mod || e.altKey) return;
+
+      // Single-key tool shortcuts
+      const toolKeyMap: Record<string, Parameters<typeof store.setActiveTool>[1]> = {
+        v: 'select',
+        t: 'text',
+        p: 'freehand',
+        r: 'rect',
+        o: 'ellipse',
+        l: 'line',
+        n: 'sticky',
+        m: 'highlight',
+      };
+      if (toolKeyMap[keyLower]) {
+        e.preventDefault();
+        setHandTool(false);
+        store.setActiveTool(tab.fileId, toolKeyMap[keyLower]);
+        return;
+      }
+
+      // Delete / Backspace selected annotations
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selIds.length > 0) {
+        e.preventDefault();
+        store.deleteAnnotations(tab.fileId, selIds);
+        return;
+      }
+
+      // Arrow nudge (1px, or 10px with Shift)
+      if (
+        selIds.length > 0 &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const stepPx = e.shiftKey ? 10 : 1;
+        const base = pageBaseSizes[currentPage - 1] ?? pageBaseSizes[0] ?? DEFAULT_THUMB_BASE;
+        const dxNorm =
+          e.key === 'ArrowLeft' ? -stepPx / base.width : e.key === 'ArrowRight' ? stepPx / base.width : 0;
+        const dyNorm =
+          e.key === 'ArrowUp' ? -stepPx / base.height : e.key === 'ArrowDown' ? stepPx / base.height : 0;
+        store.nudgeSelected(tab.fileId, dxNorm, dyNorm);
+        return;
+      }
+
+      // Z-order [ and ]
+      if ((e.key === '[' || e.key === ']') && selIds.length > 0) {
+        e.preventDefault();
+        store.reorderZIndex(tab.fileId, selIds, e.key === ']' ? 'forward' : 'backward');
+        return;
+      }
+
+      // Escape: cancel format painter / deselect / return to select tool
+      if (e.key === 'Escape') {
+        if (docState?.formatPainterStyle) {
+          store.cancelFormatPainter(tab.fileId);
+          return;
+        }
+        if (selIds.length > 0) {
+          store.clearSelection(tab.fileId);
+          return;
+        }
+        if (docState && docState.activeTool !== 'select') {
+          store.setActiveTool(tab.fileId, 'select');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -983,12 +1203,62 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     presentationMode,
     currentPage,
     numPages,
+    pageBaseSizes,
+    tab.fileId,
     commitSaveToVault,
     handleUndo,
     handleRedo,
     jumpToPage,
     exitPresentationMode,
+    pushToast,
   ]);
+
+  // Clipboard image paste (Ctrl+V with an image in OS clipboard) in Edit mode
+  useEffect(() => {
+    if (!isEditing || presentationMode) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              useEditStore.getState().addAnnotation(tab.fileId, {
+                pageIndex: Math.max(0, currentPage - 1),
+                tool: 'image',
+                x: 0.25,
+                y: 0.25,
+                width: 0.36,
+                height: 0.26,
+                color: '#0F172A',
+                opacity: 1,
+                strokeWidth: 1,
+                lockAspectRatio: true,
+                imageDataUrl: reader.result,
+              });
+              pushToast(`Pasted image onto page ${currentPage}`, 'success');
+            }
+          };
+          reader.readAsDataURL(blob);
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [isEditing, presentationMode, tab.fileId, currentPage, pushToast]);
 
   // Fullscreen listener (syncs state and exits presentation mode if browser fullscreen exits)
   useEffect(() => {
@@ -1026,9 +1296,24 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
   const handlePrint = async () => {
     if (!pdfBytes) return;
     if (isEditing && tab.dirty) {
-      await commitSaveToVault(true);
+      await commitSaveToVault(true, 'editable');
     }
-    const bytesToPrint = latestStateRef.current.pdfBytes ?? pdfBytes;
+    const baseBytes = latestStateRef.current.pdfBytes ?? pdfBytes;
+    const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
+    const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+    let bytesToPrint = baseBytes;
+    if (!activePassword && (bakeableAnns.length > 0 || hasActiveOverlays)) {
+      try {
+        bytesToPrint = await savePdfHybrid(baseBytes, bakeableAnns, {
+          mode: 'flattened',
+          watermark,
+          headerFooter,
+          pageNumbers,
+        });
+      } catch {
+        bytesToPrint = baseBytes;
+      }
+    }
     const url = URL.createObjectURL(
       new Blob([new Uint8Array(bytesToPrint)], {type: 'application/pdf'}),
     );
@@ -1147,48 +1432,10 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     setFirstPageRendered(true);
   }, []);
 
-  const handleToolSelect = (tool: PdfAnnotationTool) => {
-    if (tool === 'image') {
-      setHandTool(false);
-      imageInputRef.current?.click();
-      return;
-    }
-    setHandTool(false);
-    setActiveTool(tool);
-    if (tool === 'highlight') {
-      setToolColor('#FACC15');
-      setToolOpacity(0.38);
-    } else if (tool === 'redact') {
-      setToolColor('#000000');
-      setToolOpacity(1);
-    } else if (tool === 'stamp') {
-      setToolColor('#DC2626');
-      setToolOpacity(0.9);
-    } else if (tool === 'underline' || tool === 'strikethrough' || tool === 'freehand' || tool === 'rect' || tool === 'ellipse' || tool === 'arrow' || tool === 'text') {
-      if (toolColor === '#FACC15' || toolColor === '#000000') {
-        setToolColor('#1D4ED8');
-      }
-      setToolOpacity(1);
-    }
-  };
-
-  const handleImagePicked = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPendingImageDataUrl(reader.result);
-        setActiveTool('image');
-        pushToast('Click anywhere on a PDF page to place the image.', 'info');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
   const handleReadySignature = (dataUrl: string, placeImmediately: boolean) => {
+    const store = useEditStore.getState();
     if (placeImmediately) {
-      handleAddAnnotation({
-        id: `sig_${Date.now()}`,
+      store.addAnnotation(tab.fileId, {
         pageIndex: Math.max(0, currentPage - 1),
         tool: 'signature',
         x: 0.58,
@@ -1198,12 +1445,14 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         color: '#0F172A',
         opacity: 1,
         strokeWidth: 1,
+        lockAspectRatio: true,
         imageDataUrl: dataUrl,
       });
       pushToast(`Placed signature on page ${currentPage}`, 'success');
     } else {
-      setPendingImageDataUrl(dataUrl);
-      setActiveTool('signature');
+      setHandTool(false);
+      store.setPendingImageDataUrl(tab.fileId, dataUrl);
+      store.setActiveTool(tab.fileId, 'signature');
       pushToast('Click on the PDF page where you want to place your signature.', 'info');
     }
   };
@@ -1315,17 +1564,6 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       ref={rootRef}
       className="flex h-full min-h-0 flex-col bg-slate-50 dark:bg-slate-950"
     >
-      {/* Hidden input for Insert Image annotation */}
-      <input
-        ref={imageInputRef}
-        type="file"
-        accept="image/png,image/jpeg"
-        className="hidden"
-        onChange={(e) => {
-          handleImagePicked(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
 
       {!isEditing ? (
         <ViewModeToolbar
@@ -1439,6 +1677,22 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               >
                 {darkReading ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               </button>
+              {annotations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCommentsOpen((o) => !o)}
+                  aria-label="Toggle comments panel"
+                  title="Comments & markup summary"
+                  className={`flex h-8 shrink-0 items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-colors ${
+                    commentsOpen
+                      ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                      : 'border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span className="tabular-nums">{annotations.length}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void toggleFullscreen()}
@@ -1535,7 +1789,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             onClick={() => {
               setHandTool((prev) => {
                 const next = !prev;
-                if (next) setActiveTool('select');
+                if (next) useEditStore.getState().setActiveTool(tab.fileId, 'select');
                 return next;
               });
             }}
@@ -1699,35 +1953,167 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             OCR
           </button>
 
+          <button
+            type="button"
+            data-testid="pdf-btn-page-numbers"
+            onClick={() => setOverlaysModal({open: true, tab: 'page-numbers'})}
+            title="Page numbers, Header/Footer & Watermark"
+            className="hidden min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 xl:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Hash className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            Page #
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-btn-header-footer"
+            onClick={() => setOverlaysModal({open: true, tab: 'header-footer'})}
+            title="Header & Footer"
+            className="hidden min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 2xl:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <FileText className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            Header/Footer
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-btn-watermark"
+            onClick={() => setOverlaysModal({open: true, tab: 'watermark'})}
+            title="Watermark"
+            className="hidden min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 2xl:inline-flex dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Wand2 className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            Watermark
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-comments-toggle"
+            onClick={() => setCommentsOpen((o) => !o)}
+            aria-label="Toggle comments panel"
+            title="Comments & annotation list"
+            className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition-colors ${
+              commentsOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            <span className="hidden sm:inline">Comments</span>
+            {annotations.length > 0 && (
+              <span className="rounded bg-blue-100 px-1 text-[10px] font-bold tabular-nums text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                {annotations.length}
+              </span>
+            )}
+          </button>
+
+          {pendingRedactions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setSecurityModal({open: true, tab: 'security'})}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-700 px-2.5 text-xs font-semibold text-white hover:bg-rose-800"
+            >
+              Commit {pendingRedactions.length} Redaction{pendingRedactions.length > 1 ? 's' : ''}
+            </button>
+          )}
+
           <div className="flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              disabled={past.length === 0}
+              disabled={!editCanUndo && past.length === 0}
               onClick={handleUndo}
               aria-label="Undo PDF change"
+              title="Undo (Ctrl+Z)"
               className="flex h-8 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              disabled={future.length === 0}
+              disabled={!editCanRedo && future.length === 0}
               onClick={handleRedo}
               aria-label="Redo PDF change"
+              title="Redo (Ctrl+Shift+Z)"
               className="flex h-8 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void commitSaveToVault(false)}
-            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
-          >
-            <Save className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-            Save
-          </button>
+          {/* Hybrid Save Split Button (Editable default + Flattened copy / print export) */}
+          <div ref={saveMenuRef} className="relative flex shrink-0 items-center">
+            <button
+              type="button"
+              data-testid="pdf-save-btn"
+              onClick={() => void commitSaveToVault(false, 'editable')}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-l-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+            >
+              <Save className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+              Save
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-save-menu-btn"
+              onClick={() => setSaveMenuOpen((o) => !o)}
+              aria-label="More save and flatten options"
+              className="flex h-8 w-6 items-center justify-center rounded-r-lg border border-l-0 border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+            {saveMenuOpen && (() => {
+              const rect = saveMenuRef.current?.getBoundingClientRect();
+              const top = rect ? rect.bottom + 6 : 96;
+              const right = rect ? Math.max(8, window.innerWidth - rect.right) : 16;
+              return (
+              <div
+                data-testid="pdf-save-menu"
+                style={{top: `${top}px`, right: `${right}px`}}
+                className="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    void commitSaveToVault(false, 'editable');
+                  }}
+                  className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Save (Keep Editable)
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Standard PDF annotations, editable on reopen
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pdf-save-flattened-copy-btn"
+                  onClick={() => void handleSaveFlattenedCopy()}
+                  className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Save Flattened Copy
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Bakes markup permanently into a new vault file
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExportFlattenedToDevice()}
+                  className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Export Flattened for Print
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Downloads a print-ready flattened PDF
+                  </span>
+                </button>
+              </div>
+              );
+            })()}
+          </div>
 
           <button
             type="button"
@@ -1743,7 +2129,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             type="button"
             onClick={onDoneEditing}
             aria-label="Done editing"
-            title="Save and return to View mode (Esc)"
+            title="Save and return to View mode"
             className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             <Check className="h-3.5 w-3.5" />
@@ -1752,119 +2138,8 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         </div>
       </div>
 
-      {/* Row 2: Compact Single-Row Annotation & Overlay Strip */}
-      <div className="flex shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-slate-200 bg-slate-50 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950">
-        <div className="flex shrink-0 items-center gap-0.5">
-          {TOOL_ITEMS.map(({id, label, Icon}) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => handleToolSelect(id)}
-              className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors ${
-                activeTool === id
-                  ? 'bg-slate-900 text-white dark:bg-blue-600 dark:text-white'
-                  : 'text-slate-700 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800'
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Contextual Tool Options + Watermark/Header/Footer/Page Numbers */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          {activeTool === 'stamp' && (
-            <select
-              aria-label="Stamp text preset"
-              value={pendingStampText}
-              onChange={(e) => setPendingStampText(e.target.value)}
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-            >
-              {STAMP_PRESETS.map((s) => (
-                <option key={s} value={s}>
-                  {s}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {activeTool !== 'select' && activeTool !== 'redact' && (
-            <div className="flex items-center gap-1">
-              <label className="sr-only" htmlFor="pdf-tool-color">
-                Annotation color
-              </label>
-              <input
-                id="pdf-tool-color"
-                type="color"
-                value={toolColor}
-                onChange={(e) => setToolColor(e.target.value)}
-                className="h-7 w-7 cursor-pointer rounded border border-slate-300 bg-transparent p-0.5 dark:border-slate-700"
-              />
-              <select
-                aria-label="Stroke width"
-                value={toolStrokeWidth}
-                onChange={(e) => setToolStrokeWidth(Number(e.target.value))}
-                className="h-8 rounded-lg border border-slate-200 bg-white px-1.5 text-xs tabular-nums dark:border-slate-700 dark:bg-slate-900"
-              >
-                <option value={2}>2px</option>
-                <option value={4}>4px</option>
-                <option value={6}>6px</option>
-              </select>
-            </div>
-          )}
-
-          {pendingRedactions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setSecurityModal({open: true, tab: 'security'})}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-700 px-2.5 text-xs font-semibold text-white hover:bg-rose-800"
-            >
-              Commit {pendingRedactions.length} Redaction{pendingRedactions.length > 1 ? 's' : ''}
-            </button>
-          )}
-
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              data-testid="pdf-btn-page-numbers"
-              onClick={() => setOverlaysModal({open: true, tab: 'page-numbers'})}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              title="Add Page Numbers with safe-margin live preview"
-            >
-              <Hash className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-              Page #
-            </button>
-            <button
-              type="button"
-              data-testid="pdf-btn-header-footer"
-              onClick={() => setOverlaysModal({open: true, tab: 'header-footer'})}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              title="Add Header & Footer with safe-margin live preview"
-            >
-              <FileText className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-              Header/Footer
-            </button>
-            <button
-              type="button"
-              data-testid="pdf-btn-watermark"
-              onClick={() => setOverlaysModal({open: true, tab: 'watermark'})}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-              title="Add Watermark with position presets and live preview"
-            >
-              <Wand2 className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-              Watermark
-            </button>
-          </div>
-
-          {pdfBytes && (
-            <span className="hidden shrink-0 whitespace-nowrap text-[11px] font-medium tabular-nums text-slate-500 2xl:inline dark:text-slate-400">
-              {formatBytes(pdfBytes.byteLength)}
-              {annotations.length > 0 ? ` · ${annotations.length} draft` : ''}
-            </span>
-          )}
-        </div>
-      </div>
+      {/* Contextual Floating Property Bar (Phase 0/1) */}
+      <PdfPropertyBar fileId={tab.fileId} pageCount={numPages || 1} onToast={pushToast} />
         </>
       )}
 
@@ -1968,8 +2243,23 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
 
 
-      {/* Main Split Workspace: Left Sidebar + Viewer Canvas */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {/* Main Split Workspace: Left Tool Rail (Edit) + Sidebar + Viewer Canvas + Comments Panel */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
+        {isEditing && !presentationMode && pdfDoc && (
+          <div className="order-last shrink-0 md:order-first md:flex">
+            <PdfToolRail
+              fileId={tab.fileId}
+              handTool={handTool}
+              onToggleHandTool={(next) => {
+                setHandTool(next);
+                if (next) useEditStore.getState().setActiveTool(tab.fileId, 'select');
+              }}
+              onOpenSignaturePad={() => setFormsModal({open: true, tab: 'signature'})}
+              onToast={pushToast}
+            />
+          </div>
+        )}
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Left Sidebar: Thumbnails & Outline (overlay on <lg viewports so mobile canvas stays full width) */}
         {sidebarOpen && pdfDoc && (
           <aside className="absolute inset-y-0 left-0 z-20 flex w-48 shrink-0 flex-col border-r border-slate-200 bg-white shadow-xl lg:static lg:shadow-none dark:border-slate-800 dark:bg-slate-900">
@@ -2139,6 +2429,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           <div className="flex-1" />
         ) : (
           <PdfViewerCanvas
+            fileId={tab.fileId}
             pdfDoc={pdfDoc}
             numPages={numPages}
             pageBaseSizes={pageBaseSizes}
@@ -2156,18 +2447,11 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             darkReading={darkReading}
             handTool={handTool}
             readOnly={!isEditing}
-            activeTool={isEditing ? activeTool : 'select'}
-            toolColor={toolColor}
-            toolOpacity={toolOpacity}
-            toolStrokeWidth={toolStrokeWidth}
-            pendingStampText={pendingStampText}
-            pendingImageDataUrl={pendingImageDataUrl}
-            onConsumePendingImage={() => setPendingImageDataUrl(null)}
-            annotations={annotations}
-            selectedAnnotationId={isEditing ? selectedAnnotationId : null}
-            onSelectAnnotation={isEditing ? setSelectedAnnotationId : () => undefined}
-            onAddAnnotation={handleAddAnnotation}
-            onDeleteAnnotation={handleDeleteAnnotation}
+            onOpenComments={(annId) => {
+              if (annId) setFocusedCommentId(annId);
+              setCommentsOpen(true);
+            }}
+            onToast={pushToast}
             watermark={watermark}
             headerFooter={headerFooter}
             pageNumbers={pageNumbers}
@@ -2185,7 +2469,39 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             }
           />
         )}
+
+        {/* Right Side Comments Panel (Phase 1) */}
+        {commentsOpen && !presentationMode && pdfDoc && (
+          <PdfCommentsPanel
+            fileId={tab.fileId}
+            fileName={tab.name}
+            currentPage={currentPage}
+            focusedAnnotationId={focusedCommentId}
+            onJumpToPage={jumpToPage}
+            onClose={() => setCommentsOpen(false)}
+            onToast={pushToast}
+          />
+        )}
+        </div>
       </div>
+
+      {/* Subtle Edit-mode Status Hint Strip */}
+      {isEditing && !presentationMode && pdfDoc && (
+        <div
+          data-testid="pdf-edit-status-hint"
+          className="hidden shrink-0 items-center justify-between border-t border-slate-200 bg-white px-3 py-1 text-[11px] text-slate-500 md:flex dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+        >
+          <span className="truncate">
+            {handTool
+              ? 'Hand tool: drag to pan · press V for Select or H to exit Hand tool.'
+              : PDF_TOOL_HINTS[activeTool]}
+          </span>
+          <span className="ml-4 shrink-0 tabular-nums">
+            {pdfBytes ? formatBytes(pdfBytes.byteLength) : ''}
+            {annotations.length > 0 ? ` · ${annotations.length} annotation${annotations.length > 1 ? 's' : ''}` : ''}
+          </span>
+        </div>
+      )}
 
       {/* Distraction-free Presentation Mode Overlay */}
       {presentationMode && pdfDoc && (
@@ -2194,6 +2510,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           className="fixed inset-0 z-50 flex flex-col bg-slate-950"
         >
           <PdfViewerCanvas
+            fileId={tab.fileId}
             pdfDoc={pdfDoc}
             numPages={numPages}
             pageBaseSizes={pageBaseSizes}
@@ -2209,18 +2526,6 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             darkReading={darkReading}
             presentationMode
             readOnly
-            activeTool="select"
-            toolColor={toolColor}
-            toolOpacity={toolOpacity}
-            toolStrokeWidth={toolStrokeWidth}
-            pendingStampText={pendingStampText}
-            pendingImageDataUrl={null}
-            onConsumePendingImage={() => undefined}
-            annotations={annotations}
-            selectedAnnotationId={null}
-            onSelectAnnotation={() => undefined}
-            onAddAnnotation={() => undefined}
-            onDeleteAnnotation={() => undefined}
             watermark={watermark}
             headerFooter={headerFooter}
             pageNumbers={pageNumbers}
@@ -2320,9 +2625,15 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           currentPassword={activePassword}
           pendingRedactions={pendingRedactions}
           onApplyBytes={(next, summary, nextPw) => handleApplyNewBytes(next, summary, nextPw)}
-          onClearRedactions={() =>
-            setAnnotations((prev) => prev.filter((a) => a.tool !== 'redact'))
-          }
+          onClearRedactions={() => {
+            const store = useEditStore.getState();
+            const currentAnns = store.docs[tab.fileId]?.history.present.annotations ?? [];
+            store.replaceAnnotations(
+              tab.fileId,
+              currentAnns.filter((a) => a.tool !== 'redact'),
+              false,
+            );
+          }}
           onCreateNewPdf={async (name, bytes) => {
             await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
           }}
