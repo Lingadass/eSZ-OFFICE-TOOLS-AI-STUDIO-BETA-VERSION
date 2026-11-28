@@ -28,6 +28,7 @@ import {distancePointToPolyline, getDefaultPointsPerUnit} from './pdfCoordUtils'
 const TOOL_DEFAULTS_SETTING_KEY = 'pdf_edit_tool_defaults_v1';
 const CUSTOM_STAMPS_SETTING_KEY = 'pdf_custom_stamps_v1';
 const AUTHOR_SETTING_KEY = 'pdf_edit_author_v1';
+const STYLUS_FIRST_SETTING_KEY = 'pdf_stylus_first_v1';
 
 export interface PdfEditSnapshot {
   annotations: PdfAnnotationItem[];
@@ -176,10 +177,12 @@ interface PdfEditStoreState {
   toolDefaults: Record<string, Partial<PdfToolDefaultStyle>>;
   customStamps: PdfCustomStamp[];
   authorName: string;
+  stylusFirstMode: boolean;
   prefsLoaded: boolean;
 
   loadPersistedPrefs: () => Promise<void>;
   setAuthorName: (name: string) => void;
+  setStylusFirstMode: (enabled: boolean) => void;
   updateToolDefault: (tool: PdfAnnotationTool, patch: Partial<PdfToolDefaultStyle>) => void;
   addCustomStamp: (stamp: Omit<PdfCustomStamp, 'id' | 'createdAt'>) => PdfCustomStamp;
   deleteCustomStamp: (stampId: string) => void;
@@ -261,15 +264,17 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
   toolDefaults: {},
   customStamps: [],
   authorName: 'Local User',
+  stylusFirstMode: false,
   prefsLoaded: false,
 
   loadPersistedPrefs: async () => {
     if (get().prefsLoaded) return;
     try {
-      const [rawDefaults, rawStamps, rawAuthor] = await Promise.all([
+      const [rawDefaults, rawStamps, rawAuthor, rawStylusFirst] = await Promise.all([
         getSetting<string>(TOOL_DEFAULTS_SETTING_KEY, ''),
         getSetting<string>(CUSTOM_STAMPS_SETTING_KEY, ''),
         getSetting<string>(AUTHOR_SETTING_KEY, 'Local User'),
+        getSetting<boolean>(STYLUS_FIRST_SETTING_KEY, false),
       ]);
       const parsedDefaults = rawDefaults ? (JSON.parse(rawDefaults) as Record<string, Partial<PdfToolDefaultStyle>>) : {};
       const parsedStamps = rawStamps ? (JSON.parse(rawStamps) as PdfCustomStamp[]) : [];
@@ -277,6 +282,7 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
         toolDefaults: typeof parsedDefaults === 'object' && parsedDefaults ? parsedDefaults : {},
         customStamps: Array.isArray(parsedStamps) ? parsedStamps : [],
         authorName: typeof rawAuthor === 'string' && rawAuthor.trim() ? rawAuthor : 'Local User',
+        stylusFirstMode: Boolean(rawStylusFirst),
         prefsLoaded: true,
       });
     } catch {
@@ -288,6 +294,12 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
     const clean = name.trim() || 'Local User';
     set({authorName: clean});
     void setSetting(AUTHOR_SETTING_KEY, clean).catch(() => undefined);
+  },
+
+  setStylusFirstMode: (enabled) => {
+    const clean = Boolean(enabled);
+    set({stylusFirstMode: clean});
+    void setSetting(STYLUS_FIRST_SETTING_KEY, clean).catch(() => undefined);
   },
 
   updateToolDefault: (tool, patch) => {

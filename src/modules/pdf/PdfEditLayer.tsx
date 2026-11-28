@@ -34,10 +34,11 @@ import {
   smoothFreehandPoints,
 } from './pdfCoordUtils';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
-import {PDF_HIGHLIGHT_SWATCHES, formatDynamicStampText} from './pdfEditStrings';
+import {PDF_HIGHLIGHT_SWATCHES, PDF_UI_STRINGS, formatDynamicStampText} from './pdfEditStrings';
 import {sanitizePdfExternalUrl} from './pdfViewerUtils';
 import {samplePageBackgroundColor} from './pdfTextEdit';
 import {PdfContentEditOverlays} from './PdfContentEditOverlays';
+import {PDF_UNICODE_FONT_FALLBACK_STACK, containsComplexUnicode} from './pdfUnicodeText';
 
 export interface PdfEditLayerProps {
   fileId: string;
@@ -155,6 +156,7 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
   const docState = useEditStore((s) => s.docs[fileId]);
   const toolDefaults = useEditStore((s) => s.toolDefaults);
   const authorName = useEditStore((s) => s.authorName);
+  const stylusFirstMode = useEditStore((s) => s.stylusFirstMode);
 
   const annotations = docState?.history.present.annotations ?? [];
   const selectedIds = docState?.selectedIds ?? [];
@@ -194,9 +196,17 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [isDragOverImage, setIsDragOverImage] = useState(false);
 
-  // Track active pointer IDs for multi-touch pinch/palm rejection
+  // Track active pointer IDs for multi-touch pinch/palm rejection + rAF move throttle
   const activePointersRef = useRef<Set<number>>(new Set());
   const rafRef = useRef<number | null>(null);
+  const surfaceMoveRafRef = useRef<number | null>(null);
+  const pendingSurfaceMoveRef = useRef<{
+    clientX: number;
+    clientY: number;
+    pointerType: string;
+    pressure: number;
+    shiftKey: boolean;
+  } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const isErasingRef = useRef(false);
 
@@ -606,13 +616,19 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
     if (e.button === 2) return; // right-click handled by context menu
 
     activePointersRef.current.add(e.pointerId);
-    // Palm rejection & 2-finger pinch/pan guard
-    if (activePointersRef.current.size > 1) {
+    // Palm rejection & 2-finger pinch/pan guard: never start or continue a drawing with >=2 fingers
+    if (activePointersRef.current.size >= 2) {
       setDraftFreehand(null);
       setDraftBox(null);
+      isErasingRef.current = false;
+      transformRef.current = null;
       return;
     }
     if (e.pointerType === 'touch' && (e.width > 24 || e.height > 24)) {
+      return;
+    }
+    // Phase 5: Stylus-First mode — touch fingers scroll/pan; only stylus pen or mouse draws
+    if (stylusFirstMode && e.pointerType === 'touch' && activeTool !== 'select') {
       return;
     }
 
@@ -795,49 +811,78 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
 
   const handleSurfacePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isEditing || handTool) return;
-    if (activePointersRef.current.size > 1) {
+    if (activePointersRef.current.size >= 2) {
       setDraftFreehand(null);
       setDraftBox(null);
+      isErasingRef.current = false;
+      return;
+    }
+    if (stylusFirstMode && e.pointerType === 'touch' && activeTool !== 'select') {
       return;
     }
 
-    const pt = clientToNorm(e.clientX, e.clientY, e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5);
-
-    if (isErasingRef.current && activeTool === 'eraser') {
-      useEditStore.getState().eraseStrokeAt(fileId, pageIndex, pt, 0.025);
+    if (!isErasingRef.current && !draftPoly && !draftFreehand && !draftBox) {
       return;
     }
 
-    if (draftPoly) {
-      setDraftPoly((prev) => (prev ? {...prev, cursor: pt} : null));
-      return;
-    }
+    // Phase 5: Throttle high-frequency pointer moves with requestAnimationFrame (60fps cap)
+    pendingSurfaceMoveRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pointerType: e.pointerType,
+      pressure: e.pointerType === 'pen' ? e.pressure || 0.5 : 0.5,
+      shiftKey: e.shiftKey,
+    };
 
-    if (draftFreehand) {
-      setDraftFreehand((prev) => (prev ? {...prev, points: [...prev.points, pt]} : null));
-      return;
-    }
+    if (surfaceMoveRafRef.current !== null) return;
+    surfaceMoveRafRef.current = requestAnimationFrame(() => {
+      surfaceMoveRafRef.current = null;
+      const ev = pendingSurfaceMoveRef.current;
+      if (!ev || activePointersRef.current.size >= 2) return;
 
-    if (draftBox) {
-      let nextPt = pt;
-      if (e.shiftKey) {
-        if (draftBox.tool === 'line' || draftBox.tool === 'arrow' || draftBox.tool === 'measure-distance') {
-          nextPt = constrainPointWithShift(draftBox.start, pt, 'angle45', pageAspect);
-        } else if (
-          draftBox.tool === 'rect' ||
-          draftBox.tool === 'rounded-rect' ||
-          draftBox.tool === 'ellipse' ||
-          draftBox.tool === 'cloud'
-        ) {
-          nextPt = constrainPointWithShift(draftBox.start, pt, 'square', pageAspect);
-        }
+      const pt = clientToNorm(ev.clientX, ev.clientY, ev.pressure);
+
+      if (isErasingRef.current && activeTool === 'eraser') {
+        useEditStore.getState().eraseStrokeAt(fileId, pageIndex, pt, 0.025);
+        return;
       }
-      setDraftBox((prev) => (prev ? {...prev, current: nextPt} : null));
-    }
+
+      if (draftPoly) {
+        setDraftPoly((prev) => (prev ? {...prev, cursor: pt} : null));
+        return;
+      }
+
+      if (draftFreehand) {
+        setDraftFreehand((prev) => (prev ? {...prev, points: [...prev.points, pt]} : null));
+        return;
+      }
+
+      if (draftBox) {
+        let nextPt = pt;
+        if (ev.shiftKey) {
+          if (draftBox.tool === 'line' || draftBox.tool === 'arrow' || draftBox.tool === 'measure-distance') {
+            nextPt = constrainPointWithShift(draftBox.start, pt, 'angle45', pageAspect);
+          } else if (
+            draftBox.tool === 'rect' ||
+            draftBox.tool === 'rounded-rect' ||
+            draftBox.tool === 'ellipse' ||
+            draftBox.tool === 'cloud'
+          ) {
+            nextPt = constrainPointWithShift(draftBox.start, pt, 'square', pageAspect);
+          }
+        }
+        setDraftBox((prev) => (prev ? {...prev, current: nextPt} : null));
+      }
+    });
   };
 
   const handleSurfacePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.delete(e.pointerId);
+    if (surfaceMoveRafRef.current !== null) {
+      cancelAnimationFrame(surfaceMoveRafRef.current);
+      surfaceMoveRafRef.current = null;
+    }
+    pendingSurfaceMoveRef.current = null;
     if (isErasingRef.current) {
       isErasingRef.current = false;
       return;
@@ -1730,7 +1775,7 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
                         : 'solid',
                 borderRadius: ann.tool === 'callout' ? 5 : ann.borderRadius ?? 2,
                 color: ann.color,
-                fontFamily: `"${ann.fontFamily || 'Liberation Sans'}", sans-serif`,
+                fontFamily: `"${ann.fontFamily || 'Liberation Sans'}", ${PDF_UNICODE_FONT_FALLBACK_STACK}`,
                 fontSize: `${Math.max(8, (ann.fontSize || 13) * scale)}px`,
                 fontWeight: ann.bold ? 700 : 400,
                 fontStyle: ann.italic ? 'italic' : 'normal',
@@ -1746,6 +1791,15 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
               {isAddText && isEditing && (
                 <span className="pointer-events-none absolute -top-4 left-0 rounded bg-emerald-600 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wider text-white">
                   {isInvisibleOcr ? 'OCR Layer' : 'Page Text'}
+                </span>
+              )}
+              {isEditing && !isAddText && containsComplexUnicode(ann.text) && (
+                <span
+                  data-testid="pdf-unicode-badge"
+                  title={PDF_UI_STRINGS.unicodeNotice.tooltip}
+                  className="pointer-events-none absolute -top-4 right-0 rounded bg-indigo-600 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wider text-white"
+                >
+                  {PDF_UI_STRINGS.unicodeNotice.tamilBadge}
                 </span>
               )}
               {isEditingThisText ? (
@@ -1927,7 +1981,7 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
                 </span>
               )}
 
-              {/* 8 Resize Handles */}
+              {/* 8 Resize Handles (enlarged touch hit area on coarse pointers) */}
               {isSingle && !ann.locked && ann.tool !== 'sticky' && handles.map((h) => (
                 <div
                   key={h.id}
@@ -1939,7 +1993,7 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
                     cursor: h.cursor,
                     pointerEvents: 'auto',
                   }}
-                  className="absolute h-2.5 w-2.5 rounded-[2px] border border-blue-600 bg-white shadow-sm hover:scale-125"
+                  className="absolute h-3 w-3 touch-none rounded-[2px] border border-blue-600 bg-white shadow-sm hover:scale-125 pointer-coarse:h-5 pointer-coarse:w-5 pointer-coarse:-translate-x-1 pointer-coarse:-translate-y-1"
                 />
               ))}
 
@@ -1955,12 +2009,12 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
                     data-rotate-handle="true"
                     onPointerDown={(e) => beginTransform(e, 'rotate', ann)}
                     style={{
-                      left: width / 2 - 6,
-                      top: -28,
+                      left: width / 2 - 7,
+                      top: -30,
                       pointerEvents: 'auto',
                       cursor: 'grab',
                     }}
-                    className="absolute h-3 w-3 rounded-full border-2 border-blue-600 bg-white shadow-sm hover:bg-blue-50"
+                    className="absolute h-3.5 w-3.5 touch-none rounded-full border-2 border-blue-600 bg-white shadow-sm hover:bg-blue-50 pointer-coarse:h-5 pointer-coarse:w-5"
                   />
                 </>
               )}

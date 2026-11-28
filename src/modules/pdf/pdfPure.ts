@@ -25,6 +25,7 @@ import {
 } from './pdfCoordUtils';
 import {normalizeRotation} from './pdfViewerUtils';
 import {PdfFontManager} from '../docs/pdfFonts';
+import {containsComplexUnicode, renderUnicodeTextToPngBytes} from './pdfUnicodeText';
 
 export function parsePageRange(spec: string, totalPages: number): number[] {
   if (totalPages <= 0) return [];
@@ -652,22 +653,49 @@ export async function bakeAnnotationsAndOverlays(
           });
         }
         const fontSize = Math.max(6, Math.min(96, ann.fontSize ?? 12));
-        const safe = fontManager.sanitizeTextForFont(ann.text || '', embeddedFont);
-        const lines = wrapLine(safe, embeddedFont, fontSize, Math.max(30, pw - 8));
-        const lh = fontSize * (ann.lineHeight ?? 1.35);
-        let curY = py + ph - fontSize - 2;
-        for (const line of lines) {
-          if (line) {
-            page.drawText(line, {
-              x: px + 4,
-              y: curY,
-              size: fontSize,
-              font: embeddedFont,
-              color,
-              opacity,
-            });
+        let drewComplexPng = false;
+        if (containsComplexUnicode(ann.text)) {
+          const pngBytes = renderUnicodeTextToPngBytes({
+            text: ann.text || '',
+            widthPt: Math.max(24, pw),
+            heightPt: Math.max(18, ph),
+            fontFamily: ann.fontFamily,
+            fontSizePt: fontSize,
+            colorHex: ann.color || '#0F172A',
+            bold: Boolean(ann.bold),
+            italic: Boolean(ann.italic),
+            underline: Boolean(ann.underline),
+            align: ann.align ?? 'left',
+            lineHeight: ann.lineHeight ?? 1.35,
+          });
+          if (pngBytes) {
+            try {
+              const embeddedPng = await doc.embedPng(pngBytes);
+              page.drawImage(embeddedPng, {x: px, y: py, width: pw, height: ph, opacity});
+              drewComplexPng = true;
+            } catch {
+              drewComplexPng = false;
+            }
           }
-          curY -= lh;
+        }
+        if (!drewComplexPng) {
+          const safe = fontManager.sanitizeTextForFont(ann.text || '', embeddedFont);
+          const lines = wrapLine(safe, embeddedFont, fontSize, Math.max(30, pw - 8));
+          const lh = fontSize * (ann.lineHeight ?? 1.35);
+          let curY = py + ph - fontSize - 2;
+          for (const line of lines) {
+            if (line) {
+              page.drawText(line, {
+                x: px + 4,
+                y: curY,
+                size: fontSize,
+                font: embeddedFont,
+                color,
+                opacity,
+              });
+            }
+            curY -= lh;
+          }
         }
       } else if (ann.tool === 'sticky') {
         const noteText = (ann.text || 'Note').replace(/[^\x20-\x7E]/g, ' ');

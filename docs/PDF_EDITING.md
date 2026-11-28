@@ -117,14 +117,37 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–4 de
 | `Ctrl/Cmd+G` / `Ctrl/Cmd+Shift+G` | Group / Ungroup selected annotations |
 | `[` / `]` | Send backward / Bring forward |
 | `Ctrl/Cmd+Z` / `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y` | Undo / Redo (150-step depth) |
+| `Ctrl/Cmd+K` | Open global Command Palette (search files + 30+ PDF tools, Compare, Optimize, Audit, Forms, OCR, Redact, Snapshots) |
 | `Ctrl/Cmd+S` | Save PDF locally (commits content edits + preserves editable annotations) |
 | `Esc` | Cancel Format Painter / Deselect / Return to Select tool |
 
+## Phase 5 — UX Quality Bar, Safety, Accessibility & Unicode/Tamil Support
+- **Discoverability**:
+  - Dismissible 4-step **First-Run PDF Editor Coach Marks** (`src/modules/pdf/PdfCoachMarks.tsx`) persisted in IndexedDB (`pdf_coach_marks_dismissed_v1`) and replayable anytime via **Settings → Replay PDF Editor Tips** or `Ctrl+K`.
+  - **Command Palette (`Ctrl+K`)** (`src/modules/pdf/pdfCommandBus.ts` + `src/shell/SearchPalette.tsx`): 30+ searchable PDF actions (tools, Compare, Optimize, Accessibility Check, Forms, Sign, Organize, Overlays, Convert, OCR, Redact, Save Copy, Version Snapshots, Stylus-First Mode) with zero heavy PDF imports in the main PWA bundle.
+- **Forgiveness & Safety**:
+  - **5-second IndexedDB Edit Autosave & Crash Recovery** (`src/modules/pdf/usePdfSafetyAndRecovery.ts`): snapshots dirty annotations/text-edits/image-edits to `db.recoverySnapshots` every 5 seconds and presents a non-blocking **Restore Draft / Discard** banner on reopen after unexpected close.
+  - **Automatic Version Snapshots & Revert to Original** (`src/modules/pdf/PdfVersionSnapshotsModal.tsx`): captures the original baseline PDF on open and automatically snapshots before destructive actions (permanent redaction, flattening, content-edit commit, optimization, metadata scrub) into `db.docVersions` + `db.fileBlobs`.
+  - **Save As Copy (Never Silently Overwrite Original)**: explicit **Save As Copy (Keep Original)** alongside **Save (Keep Editable)**, **Save Flattened Copy**, and **Export Flattened for Print**.
+  - **Large-PDF Warning**: non-blocking dismissible banner for PDFs exceeding `25 MB` or `150 pages`.
+- **Touch, Stylus & Performance**:
+  - `44px` minimum mobile touch targets on the responsive bottom tool rail (`PdfToolRail.tsx`), long-press context menu, enlarged resize/rotate handles on coarse touch pointers, and **two-finger pan/zoom draw abort** (`activePointers >= 2`).
+  - **Stylus-First Mode** (`pdf_stylus_first_v1` in IndexedDB): when enabled on tablets, finger touches pan/scroll cleanly while only stylus (`pointerType === 'pen'`) or mouse draws.
+  - **`requestAnimationFrame` pointermove throttling** in `PdfEditLayer.tsx`, strict `<= 7` live page canvases / `0` sidebar canvases, and **cancellable job runner** (`runCancellableJob` in `src/core/workers/workerPool.ts`) supporting `AbortSignal` and `> 500ms` delayed progress reporting.
+- **Accessibility & i18n-Ready Strings**:
+  - Centralized `PDF_UI_STRINGS` (`src/modules/pdf/pdfEditStrings.ts`), ARIA toolbar labels, visible `:focus-visible` focus rings (`src/index.css`), `prefers-reduced-motion` compliance, and `aria-live="polite"` screen-reader announcements for tool switches, undo/redo, stylus mode, and save actions.
+- **Tamil & Complex Unicode Text Support (`src/modules/pdf/pdfUnicodeText.ts`)**:
+  - Live text boxes render Tamil (`U+0B80–U+0BFF`) and other complex scripts via browser HarfBuzz shaping (`"Noto Sans Tamil", "Latha", "Nirmala UI", "Tamil Sangam MN", system-ui, sans-serif`) with a subtle `Unicode / Tamil` badge in Edit mode.
+  - On Editable Save (`pdfAnnotWriter.ts`), exact Unicode codepoints are stored losslessly in ISO 32000 UTF-16BE `/Contents` (`PDFHexString.fromText`) and `ESZData`, verified by automated round-trip tests (`"வணக்கம் உலகம் — eSZ OFFICE"`).
+  - For visual appearance streams (`/AP /N`) and flattened exports (`pdfPure.ts`), complex-script text boxes automatically render a crisp 2× DPR HarfBuzz Canvas PNG XObject so Tamil ligatures and vowel signs display accurately across Chrome, Adobe Acrobat, and macOS Preview without garbling.
+
 ## Known Limitations (Honest Beta / Best-Effort Disclosure)
+- **Tamil & Complex Script Shaping inside PDF Vector Streams**: Client-side `pdf-lib` cannot run OpenType GSUB/GPOS Indic glyph shaping natively, and bundled offline fonts (`Liberation`, `Carlito`, `Caladea`) cover Latin/Cyrillic/Greek scripts. eSZ OFFICE solves this cleanly for PDF text/callout boxes via lossless UTF-16BE `/Contents` preservation + 2× DPR browser HarfBuzz Canvas PNG appearance rendering; however, visual text inside complex-script appearance streams is rasterized rather than vector outline glyphs, and OS-level Tamil font availability (e.g. Noto Sans Tamil / Nirmala UI / Tamil Sangam MN) determines exact glyph styling on-device.
 - **Cryptographic PDF Signing (PKCS#7 / `.p12` / `.pfx`)**: eSZ OFFICE currently creates **visible signatures** (embedded PNG signature graphics + optional date/caption stamp and real ISO 32000 `/FT /Sig` AcroForm widget fields) 100% locally. Full cryptographic PKCS#7/CMS detached digital signing with X.509 `.p12`/`.pfx` certificates and `/ByteRange` digest embedding requires heavy ASN.1/DER/PKCS#12 libraries and is **not yet included** in this offline build. The Signature Suite clearly discloses this in the UI.
-- **In-place text editing & Find/Replace**: Complex PDFs with heavy multi-column kerning, rotated/curved text paths, gradient/photo backgrounds behind text, or non-Latin scripts outside the bundled open-source font glyph sets may show minor metric reflow or background patch seams. Use **Revert** or `Ctrl+Z` at any time.
+- **In-place text editing & Find/Replace**: Complex PDFs with heavy multi-column kerning, rotated/curved text paths, gradient/photo backgrounds behind text, or non-Latin scripts outside the bundled open-source font glyph sets may show minor metric reflow or background patch seams. Use **Revert to Original** or `Ctrl+Z` at any time.
 - **Image replacement / extraction**: Existing image extraction captures the rendered visual region at current display resolution; replacing or moving covers the original region using the sampled page background color.
 - **Password-protected PDFs**: Encrypted PDFs must be unlocked/decrypted via **Protect** before writing modified content streams, bookmarks, AcroForms, or annotation dictionaries.
 - **PDF/A Archival Check (Report Only)**: Checks structural PDF/A readiness indicators locally and reports Pass/Warn/Fail findings; it does not perform full ISO 19005 color-space/font-subset PDF/A conversion.
 - **PDF → Docs / Sheets / Slides Converters (Best-effort)**: Text-based PDFs convert cleanly into headings, paragraphs, heuristic tables, and slides. Scanned PDFs should be run through **OCR** first, and complex multi-column magazine layouts may require light formatting adjustments after opening in Docs/Sheets/Slides.
-- **Zero new dependencies**: Phases 0–4 added zero npm packages; everything runs offline on existing `pdf-lib`, `pdfjs-dist`, `@mssio/qpdf-wasm`, `jszip`, `xlsx`, `zustand`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).
+- **Zero new dependencies**: Phases 0–5 added zero npm packages beyond the core suite; everything runs 100% offline on `pdf-lib`, `pdfjs-dist`, `@mssio/qpdf-wasm`, `tesseract.js`, `jszip`, `xlsx`, `pptxgenjs`, `docx`, `zustand`, `dexie`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).
+

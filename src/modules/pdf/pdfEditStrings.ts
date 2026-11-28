@@ -54,7 +54,7 @@ export const PDF_TOOL_HINTS: Record<PdfAnnotationTool, string> = {
   polygon: 'Click to add vertices · Double-click or click start point to close polygon · Esc to cancel',
   polyline: 'Click to add vertices · Double-click or press Enter to finish polyline · Esc to cancel',
   cloud: 'Click and drag to draw a revision cloud · Hold Shift for square · Esc to cancel',
-  text: 'Click anywhere on a page to place a text box · Double-click existing text to edit',
+  text: 'Click anywhere on a page to place a text box (Unicode & Tamil supported) · Double-click existing text to edit',
   callout: 'Click to place a callout box with leader arrow · Drag the tip to point anywhere',
   stamp: 'Click anywhere on a page to place the selected stamp · Esc to cancel',
   image: 'Click to place image, paste with Ctrl+V, or drag & drop an image onto any page',
@@ -71,6 +71,89 @@ export const PDF_TOOL_HINTS: Record<PdfAnnotationTool, string> = {
 
 export const PDF_FONT_MATCH_WHY_EXPLANATION =
   'PDF files frequently embed only a partial subset of their original font (containing only the glyphs originally used on the page) or reference proprietary system fonts not available offline. eSZ OFFICE automatically substitutes the closest metric-compatible open-source font bundled locally (Liberation Sans/Serif/Mono, Carlito, or Caladea) so line widths and layout stay closely aligned without any server uploads.';
+
+/**
+ * Centralized i18n-ready UI strings for PDF Editing Phase 5 (discoverability,
+ * forgiveness, touch/stylus, accessibility announcements, safety warnings, and Unicode/Tamil support).
+ */
+export const PDF_UI_STRINGS = {
+  coachMarks: {
+    badge: 'PDF Editor Tips',
+    skipLabel: 'Dismiss',
+    nextLabel: 'Next',
+    prevLabel: 'Back',
+    doneLabel: 'Got it',
+    steps: [
+      {
+        title: 'Draw, Markup & Edit in Place',
+        body: 'Use the left tool rail (or bottom bar on mobile) for highlights (M), text boxes (T), freehand pen (P), shapes (R/O/L), and Beta in-place text editing (E).',
+      },
+      {
+        title: 'Command Palette (Ctrl+K) & Shortcuts',
+        body: 'Press Ctrl+K anywhere to jump straight to Compare, Optimize, Accessibility Check, Forms, Organize, OCR, Redact, or any drawing tool.',
+      },
+      {
+        title: 'Safe Saving, Autosave & Version Snapshots',
+        body: 'Edits autosave locally every 5 seconds. Use the Save menu to keep editable annotations, save a copy without overwriting the original, or restore automatic Version Snapshots.',
+      },
+      {
+        title: 'Touch, Stylus & Unicode/Tamil Ready',
+        body: 'Two-finger pan/zoom never starts a stray stroke. Toggle Stylus-First mode on tablets so fingers scroll while your pen draws. Text boxes preserve Unicode & Tamil scripts.',
+      },
+    ],
+  },
+  recovery: {
+    title: 'Unsaved PDF edit draft recovered',
+    description: 'An automatic local draft from an earlier editing session was found on this device.',
+    restoreBtn: 'Restore Draft',
+    discardBtn: 'Discard',
+  },
+  largeFileWarning: {
+    title: 'Large PDF detected',
+    description:
+      'Editing, full-document OCR, or heavy optimization on very large PDFs (>25 MB or >150 pages) may take extra memory on mobile devices. Your original file stays backed up in Version Snapshots.',
+    dismissBtn: 'Dismiss',
+  },
+  safety: {
+    redactionPermanentTitle: 'Redaction is permanent',
+    redactionPermanentBody:
+      'Redacted pixels and underlying text streams cannot be recovered from the resulting PDF. An automatic Version Snapshot will be saved locally before redaction runs.',
+    flattenPermanentTitle: 'Flattening is permanent',
+    flattenPermanentBody:
+      'Flattening bakes interactive annotations and form fields into static page graphics. Use "Save Flattened Copy" to keep your working document editable.',
+    revertOriginalTitle: 'Revert to Original PDF?',
+    revertOriginalBody:
+      'This replaces your current unsaved changes with the original PDF bytes captured when this document was opened. A snapshot of your current state will be saved first.',
+    saveCopyLabel: 'Save As Copy (Keep Original)',
+    saveCopyHint: 'Creates a new file in your vault without modifying this original PDF',
+    versionsMenuLabel: 'Version Snapshots & Revert',
+    versionsMenuHint: 'Restore automatic backups or revert to original PDF',
+  },
+  stylusFirst: {
+    label: 'Stylus-First Mode',
+    activeHint: 'Stylus-First ON: Finger touches pan/scroll; only stylus pen or mouse draws.',
+    inactiveHint: 'Stylus-First OFF: Touch, stylus, and mouse can draw on the page.',
+  },
+  unicodeNotice: {
+    tamilBadge: 'Unicode / Tamil',
+    tooltip:
+      'Tamil & complex Unicode scripts are preserved losslessly in UTF-16BE PDF metadata and rendered with native HarfBuzz shaping on export.',
+  },
+  announcements: {
+    toolSelected: (label: string) => `Selected tool: ${label}`,
+    handMode: (active: boolean) => (active ? 'Hand pan mode enabled' : 'Hand pan mode disabled'),
+    stylusMode: (active: boolean) =>
+      active ? 'Stylus-first mode enabled. Finger touches will scroll.' : 'Stylus-first mode disabled.',
+    undoApplied: 'Undid last PDF edit',
+    redoApplied: 'Redid PDF edit',
+    savedEditable: 'Saved editable PDF annotations locally',
+    savedFlattened: 'Saved flattened PDF locally',
+    savedCopy: (name: string) => `Saved copy ${name} to local vault`,
+    revertedOriginal: 'Reverted PDF to original opening snapshot',
+    snapshotRestored: (label: string) => `Restored version snapshot: ${label}`,
+    jobCancelled: (label: string) => `Cancelled ${label}`,
+  },
+} as const;
 
 export function formatDynamicStampText(baseLabel: string, author: string): string {
   const now = new Date();

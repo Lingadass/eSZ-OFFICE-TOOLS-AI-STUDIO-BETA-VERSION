@@ -2,22 +2,26 @@ import React, {useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {
   Download,
+  FileCheck2,
   HardDrive,
   Monitor,
   Moon,
   Play,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Sun,
   Upload,
 } from 'lucide-react';
 import {exportWorkspaceBackupZip, importWorkspaceBackupZip} from '../core/file-io/backupZip';
 import {saveBlobToDevice} from '../core/file-io/fileSystemAccess';
+import {setSetting} from '../core/storage/fileRepository';
 import {formatBytes} from '../core/storage/fileRules';
 import {requestPersistentStorage} from '../core/storage/opfs';
 import {useThemeStore} from '../core/theme/useThemeStore';
 import type {ThemePreference} from '../core/types';
 import {useWorkspaceStore} from '../core/workspace/useWorkspaceStore';
+import {REPLAY_PDF_COACH_EVENT} from '../modules/pdf/pdfCommandBus';
 import {REPLAY_INTRO_EVENT} from './AppIntroSplash';
 import {StorageStats} from './StorageStats';
 
@@ -380,6 +384,27 @@ export const SettingsView: React.FC = () => {
             <RotateCcw className="h-3.5 w-3.5" />
             Replay Onboarding Tour
           </button>
+          <button
+            type="button"
+            data-testid="settings-replay-pdf-coach"
+            onClick={async () => {
+              await setSetting('pdf_coach_marks_dismissed_v1', false);
+              window.dispatchEvent(new CustomEvent(REPLAY_PDF_COACH_EVENT));
+              pushToast('PDF Editor first-run tips reset — open any PDF in Edit mode to view them.', 'info');
+            }}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+            Replay PDF Editor Tips
+          </button>
+          <Link
+            to="/implementation-report"
+            data-testid="settings-impl-report-link"
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300 dark:hover:bg-blue-950"
+          >
+            <FileCheck2 className="h-3.5 w-3.5" />
+            Implementation Report
+          </Link>
           <Link
             to="/privacy-policy"
             className="inline-flex min-h-[40px] items-center rounded-xl border border-slate-200 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"

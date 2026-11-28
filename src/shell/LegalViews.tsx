@@ -98,19 +98,32 @@ export const TermsView: React.FC = () => (
 const LICENSE_ROWS = [
   {pkg: 'react / react-dom', role: 'UI component runtime', license: 'MIT'},
   {pkg: 'react-router-dom', role: 'Client-side routing', license: 'MIT'},
-  {pkg: 'zustand', role: 'Workspace & theme state', license: 'MIT'},
-  {pkg: 'dexie', role: 'IndexedDB structured vault', license: 'Apache-2.0'},
-  {pkg: 'jszip', role: 'Local .zip backup export/import', license: 'MIT (dual MIT / GPL-3.0)'},
+  {pkg: 'zustand', role: 'Workspace, PDF edit & theme state', license: 'MIT'},
+  {pkg: 'dexie', role: 'IndexedDB structured vault & snapshots', license: 'Apache-2.0'},
+  {pkg: 'pdfjs-dist', role: 'Local PDF rendering & text extraction', license: 'Apache-2.0'},
+  {pkg: 'pdf-lib', role: 'PDF annotations, AcroForms, pages & baking', license: 'MIT'},
+  {pkg: '@pdf-lib/fontkit', role: 'TrueType font subsetting for PDF export', license: 'MIT'},
+  {pkg: '@mssio/qpdf-wasm', role: 'Offline AES-256 encryption & linearization', license: 'Apache-2.0'},
+  {pkg: 'tesseract.js', role: 'Client-side offline OCR engine', license: 'Apache-2.0'},
+  {pkg: 'docx / docx-preview', role: 'Native .docx viewing & export', license: 'MIT / Apache-2.0'},
+  {pkg: '@tiptap/*', role: 'Rich document editor runtime', license: 'MIT'},
+  {pkg: 'xlsx (SheetJS)', role: 'Spreadsheet .xlsx / .csv read & write', license: 'Apache-2.0'},
+  {pkg: 'pptxgenjs', role: 'PowerPoint .pptx export', license: 'MIT'},
+  {pkg: 'konva / react-konva', role: 'Slide vector canvas studio', license: 'MIT'},
+  {pkg: 'jszip', role: 'Local .zip backup & OOXML containers', license: 'MIT (dual MIT / GPL-3.0)'},
+  {pkg: 'mammoth', role: 'Legacy .docx fallback HTML converter', license: 'BSD-2-Clause'},
+  {pkg: 'wawoff2', role: 'Offline WOFF2 font decompression', license: 'MIT'},
   {pkg: 'lucide-react', role: 'Vector interface icons', license: 'ISC'},
   {pkg: 'motion', role: 'UI motion primitives', license: 'MIT'},
   {pkg: 'vite-plugin-pwa / workbox-window', role: 'Offline service worker & manifest', license: 'MIT'},
   {pkg: 'tailwindcss', role: 'Styling system', license: 'MIT'},
+  {pkg: 'Liberation / Carlito / Caladea fonts', role: 'Self-hosted offline metric fonts', license: 'SIL OFL 1.1'},
 ];
 
 export const LicensesView: React.FC = () => (
   <LegalFrame title="Open-Source Licences" updated="November 2026">
     <p>
-      eSZ OFFICE is built exclusively with permissive open-source packages (MIT, Apache-2.0, BSD, ISC). The complete table including planned Phase 1–4 modules is maintained in{' '}
+      eSZ OFFICE is built exclusively with permissive open-source packages (MIT, Apache-2.0, BSD, ISC, and SIL OFL 1.1). The complete audit table with versions and upstream links is maintained in{' '}
       <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs dark:bg-slate-800">
         /docs/LICENSES.md
       </code>

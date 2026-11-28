@@ -72,7 +72,13 @@ import {PdfToolRail} from './PdfToolRail';
 import {PdfPropertyBar} from './PdfPropertyBar';
 import {PdfCommentsPanel} from './PdfCommentsPanel';
 import {useEditStore} from './useEditStore';
-import {PDF_TOOL_HINTS} from './pdfEditStrings';
+import {PDF_TOOL_HINTS, PDF_UI_STRINGS} from './pdfEditStrings';
+import {
+  type PdfCommandId,
+  REPLAY_PDF_COACH_EVENT,
+  consumePendingPdfCommand,
+  subscribePdfCommand,
+} from './pdfCommandBus';
 import {
   type PdfOutlineItem,
   type PdfPageBaseSize,
@@ -97,6 +103,9 @@ import {PdfFormDesigner} from './PdfFormDesigner';
 import {PdfAttachmentsAndLayersPanel} from './PdfAttachmentsAndLayersPanel';
 import {PdfCompareModal} from './PdfCompareModal';
 import {PdfOptimizeAndAuditModal} from './PdfOptimizeAndAuditModal';
+import {PdfCoachMarks} from './PdfCoachMarks';
+import {PdfVersionSnapshotsModal} from './PdfVersionSnapshotsModal';
+import {usePdfSafetyAndRecovery, type PdfVersionSnapshotMeta} from './usePdfSafetyAndRecovery';
 import {usePdfForms} from './usePdfForms';
 import {applyTextEditsToPdfBytes, detectUrlsInPdfDocument} from './pdfTextEdit';
 import {applyImageEditsToPdfBytes} from './pdfImageEdit';
@@ -283,6 +292,23 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     tab: 'replace' | 'redact';
   }>({open: false, tab: 'replace'});
   const [committingContentEdits, setCommittingContentEdits] = useState(false);
+
+  // Phase 5: Version Snapshots modal & screen-reader live announcement state
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [srAnnouncement, setSrAnnouncement] = useState('');
+  const announceSr = useCallback((msg: string) => {
+    setSrAnnouncement('');
+    window.setTimeout(() => setSrAnnouncement(msg), 15);
+  }, []);
+
+  // Phase 5: 5s IndexedDB edit autosave, crash recovery, pre-destructive version snapshots & large-PDF guard
+  const safetyRecovery = usePdfSafetyAndRecovery({
+    fileId: tab.fileId,
+    fileName: tab.name,
+    isEditing,
+    pdfBytes,
+    numPages,
+  });
 
   // Refs for latest state inside autosave handler
   const latestStateRef = useRef({
@@ -642,16 +668,48 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         state.currentPage,
       );
       if (ok && !silent) {
-        pushToast(
+        void safetyRecovery.clearRecoveryDraft();
+        const saveMsg =
           saveMode === 'flattened'
-            ? 'Saved flattened PDF locally'
-            : 'Saved editable PDF annotations locally',
-          'success',
-        );
+            ? PDF_UI_STRINGS.announcements.savedFlattened
+            : PDF_UI_STRINGS.announcements.savedEditable;
+        pushToast(saveMsg, 'success');
+        announceSr(saveMsg);
+      } else if (ok && silent) {
+        void safetyRecovery.clearRecoveryDraft();
       }
     },
-    [mode, tab.fileId, tab.name, numPages, activePassword, saveTabBlob, pushToast],
+    [mode, tab.fileId, tab.name, numPages, activePassword, saveTabBlob, pushToast, safetyRecovery, announceSr],
   );
+
+  // Phase 5: Save As Copy (never overwrite the original file in the vault)
+  const handleSaveEditableCopy = useCallback(async () => {
+    setSaveMenuOpen(false);
+    const state = latestStateRef.current;
+    if (!state.pdfBytes) return;
+    try {
+      const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
+      const writableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+      const copyBytes = activePassword
+        ? state.pdfBytes
+        : await savePdfHybrid(state.pdfBytes, writableAnns, {
+            mode: 'editable',
+            watermark: state.watermark,
+            headerFooter: state.headerFooter,
+            pageNumbers: state.pageNumbers,
+          });
+      const base = tab.name.replace(/\.pdf$/i, '');
+      const copyName = `${base} (Copy).pdf`;
+      await createFileFromBytes(copyName, 'pdf', copyBytes, fileRecord?.folderId ?? null, true);
+      pushToast(`Saved copy "${copyName}" — original untouched`, 'success');
+      announceSr(PDF_UI_STRINGS.announcements.savedCopy(copyName));
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Could not save a copy of this PDF.',
+        'error',
+      );
+    }
+  }, [activePassword, tab.fileId, tab.name, fileRecord?.folderId, createFileFromBytes, pushToast, announceSr]);
 
   // Save a separate flattened copy into the local vault (keeps working document editable)
   const handleSaveFlattenedCopy = useCallback(async () => {
@@ -663,6 +721,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       return;
     }
     try {
+      await safetyRecovery.captureSnapshot('Before Save Flattened Copy', state.pdfBytes);
       const currentAnns = useEditStore.getState().docs[tab.fileId]?.history.present.annotations ?? [];
       const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
       const flatBytes = await savePdfHybrid(state.pdfBytes, bakeableAnns, {
@@ -675,13 +734,14 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       const copyName = `${base} (Flattened).pdf`;
       await createFileFromBytes(copyName, 'pdf', flatBytes, fileRecord?.folderId ?? null, true);
       pushToast(`Saved flattened copy "${copyName}"`, 'success');
+      announceSr(PDF_UI_STRINGS.announcements.savedCopy(copyName));
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : 'Could not generate flattened PDF copy.',
         'error',
       );
     }
-  }, [activePassword, tab.fileId, tab.name, fileRecord?.folderId, createFileFromBytes, pushToast]);
+  }, [activePassword, tab.fileId, tab.name, fileRecord?.folderId, createFileFromBytes, pushToast, safetyRecovery, announceSr]);
 
   // Export a flattened PDF file directly to the device (ideal for printing/sharing)
   const handleExportFlattenedToDevice = useCallback(async () => {
@@ -737,15 +797,65 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
   const handleApplyNewBytes = useCallback(
     (nextBytes: Uint8Array, summary: string, nextPassword?: string) => {
       if (mode !== 'edit') return;
+      const lower = summary.toLowerCase();
+      if (
+        pdfBytes &&
+        (lower.includes('redact') ||
+          lower.includes('flatten') ||
+          lower.includes('optimiz') ||
+          lower.includes('compress') ||
+          lower.includes('scrub'))
+      ) {
+        void safetyRecovery.captureSnapshot(`Auto backup before: ${summary.slice(0, 48)}`, pdfBytes);
+      }
       pushSnapshot();
-      if (nextPassword !== undefined || summary.toLowerCase().includes('remove')) {
+      if (nextPassword !== undefined || lower.includes('remove')) {
         setActivePassword(nextPassword);
       }
       setPdfBytes(nextBytes);
       pushToast(summary, 'success');
+      announceSr(summary);
     },
-    [pushSnapshot, pushToast, mode],
+    [pushSnapshot, pushToast, mode, pdfBytes, safetyRecovery, announceSr],
   );
+
+  // Phase 5: Restore a Version Snapshot or Revert to Original
+  const handleRestoreSnapshot = useCallback(
+    async (snap: PdfVersionSnapshotMeta) => {
+      const bytes = await safetyRecovery.loadSnapshotBytes(snap.id);
+      if (!bytes) {
+        pushToast('Snapshot bytes could not be loaded from local storage.', 'error');
+        return;
+      }
+      if (!isEditing) onEnterEdit();
+      if (pdfBytes) {
+        await safetyRecovery.captureSnapshot(`Before restoring "${snap.label.slice(0, 32)}"`, pdfBytes);
+      }
+      try {
+        const imported = await readPdfAnnotationsFromBytes(bytes);
+        useEditStore.getState().hydratePdfAnnotations(tab.fileId, imported);
+      } catch {
+        useEditStore.getState().hydratePdfAnnotations(tab.fileId, []);
+      }
+      setPdfBytes(bytes);
+      markTabDirty(tab.fileId, true);
+      const msg = snap.isOriginal
+        ? PDF_UI_STRINGS.announcements.revertedOriginal
+        : PDF_UI_STRINGS.announcements.snapshotRestored(snap.label);
+      pushToast(msg, 'success');
+      announceSr(msg);
+    },
+    [safetyRecovery, isEditing, onEnterEdit, pdfBytes, tab.fileId, markTabDirty, pushToast, announceSr],
+  );
+
+  const handleRevertToOriginal = useCallback(async () => {
+    const orig = safetyRecovery.snapshots.find((s) => s.isOriginal);
+    if (!orig) {
+      pushToast('Original baseline snapshot is not available for this document.', 'info');
+      return;
+    }
+    await handleRestoreSnapshot(orig);
+  }, [safetyRecovery.snapshots, handleRestoreSnapshot, pushToast]);
 
   // Phase 2: Auto-detect URLs & emails across document ("Make links clickable")
   const handleAutoDetectLinks = useCallback(async () => {
@@ -818,6 +928,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
     setCommittingContentEdits(true);
     try {
+      await safetyRecovery.captureSnapshot('Auto backup before Content Edits', pdfBytes);
       pushSnapshot();
       let nextBytes = pdfBytes;
       if (currentTextEdits.length > 0 || contentAnns.length > 0) {
@@ -849,7 +960,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     } finally {
       setCommittingContentEdits(false);
     }
-  }, [mode, pdfBytes, committingContentEdits, activePassword, tab.fileId, pushSnapshot, markTabDirty, pushToast]);
+  }, [mode, pdfBytes, committingContentEdits, activePassword, tab.fileId, pushSnapshot, markTabDirty, pushToast, safetyRecovery]);
 
   const handleUndo = useCallback(() => {
     if (mode !== 'edit') return;
@@ -857,6 +968,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     if (store.canUndoDoc(tab.fileId)) {
       store.undo(tab.fileId);
       markTabDirty(tab.fileId, true);
+      announceSr(PDF_UI_STRINGS.announcements.undoApplied);
       return;
     }
     if (past.length === 0 || !pdfBytes) return;
@@ -867,7 +979,8 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     setPdfBytes(prev.bytes);
     store.replaceAnnotations(tab.fileId, prev.annotations, false);
     markTabDirty(tab.fileId, true);
-  }, [mode, past, pdfBytes, markTabDirty, tab.fileId]);
+    announceSr(PDF_UI_STRINGS.announcements.undoApplied);
+  }, [mode, past, pdfBytes, markTabDirty, tab.fileId, announceSr]);
 
   const handleRedo = useCallback(() => {
     if (mode !== 'edit') return;
@@ -875,6 +988,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     if (store.canRedoDoc(tab.fileId)) {
       store.redo(tab.fileId);
       markTabDirty(tab.fileId, true);
+      announceSr(PDF_UI_STRINGS.announcements.redoApplied);
       return;
     }
     if (future.length === 0 || !pdfBytes) return;
@@ -885,7 +999,8 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     setPdfBytes(next.bytes);
     store.replaceAnnotations(tab.fileId, next.annotations, false);
     markTabDirty(tab.fileId, true);
-  }, [mode, future, pdfBytes, markTabDirty, tab.fileId]);
+    announceSr(PDF_UI_STRINGS.announcements.redoApplied);
+  }, [mode, future, pdfBytes, markTabDirty, tab.fileId, announceSr]);
 
   const jumpToPage = useCallback(
     (pageNum: number) => {
@@ -1138,6 +1253,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         e.preventDefault();
         setHandTool(false);
         store.setActiveTool(tab.fileId, toolKeyMap[keyLower]);
+        announceSr(PDF_UI_STRINGS.announcements.toolSelected(toolKeyMap[keyLower]));
         return;
       }
 
@@ -1204,7 +1320,138 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     jumpToPage,
     exitPresentationMode,
     pushToast,
+    announceSr,
   ]);
+
+  // Phase 5: Command Palette (Ctrl+K) listener for all PDF actions
+  const executePdfCommand = useCallback(
+    (cmdId: PdfCommandId) => {
+      const store = useEditStore.getState();
+      const ensureEdit = () => {
+        if (!isEditing) onEnterEdit();
+      };
+
+      switch (cmdId) {
+        case 'pdf.enter-edit':
+          ensureEdit();
+          break;
+        case 'pdf.tool.hand':
+          setHandTool((prev) => {
+            const next = !prev;
+            if (next) store.setActiveTool(tab.fileId, 'select');
+            announceSr(PDF_UI_STRINGS.announcements.handMode(next));
+            return next;
+          });
+          break;
+        case 'pdf.tool.select':
+        case 'pdf.tool.edit-text':
+        case 'pdf.tool.text':
+        case 'pdf.tool.highlight':
+        case 'pdf.tool.sticky':
+        case 'pdf.tool.freehand':
+        case 'pdf.tool.rect':
+        case 'pdf.tool.ellipse':
+        case 'pdf.tool.line':
+        case 'pdf.tool.redact': {
+          const tool = cmdId.replace('pdf.tool.', '') as Parameters<typeof store.setActiveTool>[1];
+          ensureEdit();
+          setHandTool(false);
+          store.setActiveTool(tab.fileId, tool);
+          announceSr(PDF_UI_STRINGS.announcements.toolSelected(tool));
+          break;
+        }
+        case 'pdf.modal.organize':
+          ensureEdit();
+          setOrganizeOpen(true);
+          break;
+        case 'pdf.modal.forms':
+          setFormsModal({open: true, tab: 'forms'});
+          break;
+        case 'pdf.modal.sign':
+          setFormsModal({open: true, tab: 'signature'});
+          break;
+        case 'pdf.modal.overlays':
+          ensureEdit();
+          setOverlaysModal({open: true, tab: 'page-numbers'});
+          break;
+        case 'pdf.modal.find-replace':
+          ensureEdit();
+          setFindReplaceModal({open: true, tab: 'replace'});
+          break;
+        case 'pdf.modal.search-redact':
+          ensureEdit();
+          setFindReplaceModal({open: true, tab: 'redact'});
+          break;
+        case 'pdf.modal.security':
+          ensureEdit();
+          setSecurityModal({open: true, tab: 'security'});
+          break;
+        case 'pdf.modal.convert':
+          ensureEdit();
+          setSecurityModal({open: true, tab: 'convert'});
+          break;
+        case 'pdf.modal.ocr':
+          ensureEdit();
+          setSecurityModal({open: true, tab: 'ocr'});
+          break;
+        case 'pdf.modal.compare':
+          setCompareOpen(true);
+          break;
+        case 'pdf.modal.optimize':
+          setOptimizeAuditModal({open: true, tab: 'optimize'});
+          break;
+        case 'pdf.modal.audit':
+          setOptimizeAuditModal({open: true, tab: 'audit'});
+          break;
+        case 'pdf.modal.versions':
+        case 'pdf.action.revert-original':
+          setVersionsOpen(true);
+          break;
+        case 'pdf.action.save':
+          ensureEdit();
+          void commitSaveToVault(false, 'editable');
+          break;
+        case 'pdf.action.save-copy':
+          void handleSaveEditableCopy();
+          break;
+        case 'pdf.action.save-flattened-copy':
+          void handleSaveFlattenedCopy();
+          break;
+        case 'pdf.action.toggle-stylus-first': {
+          const next = !store.stylusFirstMode;
+          store.setStylusFirstMode(next);
+          pushToast(
+            next
+              ? PDF_UI_STRINGS.stylusFirst.activeHint
+              : PDF_UI_STRINGS.stylusFirst.inactiveHint,
+            'info',
+          );
+          announceSr(PDF_UI_STRINGS.announcements.stylusMode(next));
+          break;
+        }
+        case 'pdf.action.replay-coach':
+          ensureEdit();
+          window.dispatchEvent(new CustomEvent(REPLAY_PDF_COACH_EVENT));
+          break;
+      }
+    },
+    [
+      isEditing,
+      onEnterEdit,
+      tab.fileId,
+      announceSr,
+      commitSaveToVault,
+      handleSaveEditableCopy,
+      handleSaveFlattenedCopy,
+      pushToast,
+    ],
+  );
+
+  useEffect(() => {
+    const pending = consumePendingPdfCommand();
+    if (pending) executePdfCommand(pending);
+    return subscribePdfCommand(executePdfCommand);
+  }, [executePdfCommand]);
 
   // Clipboard image paste (Ctrl+V with an image in OS clipboard) in Edit mode
   useEffect(() => {
@@ -2160,6 +2407,19 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                 </button>
                 <button
                   type="button"
+                  data-testid="pdf-save-copy-btn"
+                  onClick={() => void handleSaveEditableCopy()}
+                  className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {PDF_UI_STRINGS.safety.saveCopyLabel}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {PDF_UI_STRINGS.safety.saveCopyHint}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   data-testid="pdf-save-flattened-copy-btn"
                   onClick={() => void handleSaveFlattenedCopy()}
                   className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -2181,6 +2441,23 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                   </span>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     Downloads a print-ready flattened PDF
+                  </span>
+                </button>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  data-testid="pdf-versions-btn"
+                  onClick={() => {
+                    setSaveMenuOpen(false);
+                    setVersionsOpen(true);
+                  }}
+                  className="flex w-full flex-col px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <span className="text-xs font-semibold text-blue-700 dark:text-blue-400">
+                    {PDF_UI_STRINGS.safety.versionsMenuLabel}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {PDF_UI_STRINGS.safety.versionsMenuHint} ({safetyRecovery.snapshots.length})
                   </span>
                 </button>
               </div>
@@ -2323,6 +2600,76 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
 
 
+      {/* Phase 5: Screen-reader live region for tool, undo/redo, and save announcements */}
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="pdf-sr-live"
+        className="sr-only"
+      >
+        {srAnnouncement}
+      </div>
+
+      {/* Phase 5: Unsaved PDF Edit Draft Crash-Recovery Banner */}
+      {safetyRecovery.recoveredDraft && !presentationMode && (
+        <div
+          data-testid="pdf-recovery-banner"
+          role="region"
+          aria-label="Recovered PDF edit draft"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/50 dark:text-amber-200"
+        >
+          <span>
+            <strong>{PDF_UI_STRINGS.recovery.title}:</strong>{' '}
+            {PDF_UI_STRINGS.recovery.description} (saved{' '}
+            {new Date(safetyRecovery.recoveredDraft.savedAt).toLocaleTimeString()})
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="pdf-recovery-restore"
+              onClick={async () => {
+                if (!isEditing) onEnterEdit();
+                await safetyRecovery.restoreRecoveredDraft();
+                markTabDirty(tab.fileId, true);
+                pushToast('Restored unsaved PDF edit draft', 'success');
+              }}
+              className="min-h-[30px] rounded-lg bg-amber-700 px-3 font-semibold text-white hover:bg-amber-800"
+            >
+              {PDF_UI_STRINGS.recovery.restoreBtn}
+            </button>
+            <button
+              type="button"
+              data-testid="pdf-recovery-discard"
+              onClick={() => void safetyRecovery.discardRecoveredDraft()}
+              className="min-h-[30px] rounded-lg border border-amber-300 bg-white px-2.5 font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-amber-200"
+            >
+              {PDF_UI_STRINGS.recovery.discardBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 5: Non-blocking Large-PDF (>25 MB or >150 pages) Warning */}
+      {safetyRecovery.isLargePdf && !presentationMode && (
+        <div
+          data-testid="pdf-large-warning"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200 bg-blue-50 px-4 py-2 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-200"
+        >
+          <span>
+            <strong>{PDF_UI_STRINGS.largeFileWarning.title}:</strong>{' '}
+            {PDF_UI_STRINGS.largeFileWarning.description}
+          </span>
+          <button
+            type="button"
+            onClick={safetyRecovery.dismissLargeWarning}
+            className="min-h-[28px] rounded-lg border border-blue-300 bg-white px-2.5 font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-slate-900 dark:text-blue-200"
+          >
+            {PDF_UI_STRINGS.largeFileWarning.dismissBtn}
+          </button>
+        </div>
+      )}
+
       {/* Main Split Workspace: Left Tool Rail (Edit) + Sidebar + Viewer Canvas + Comments Panel */}
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
         {isEditing && !presentationMode && pdfDoc && (
@@ -2333,6 +2680,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               onToggleHandTool={(next) => {
                 setHandTool(next);
                 if (next) useEditStore.getState().setActiveTool(tab.fileId, 'select');
+                announceSr(PDF_UI_STRINGS.announcements.handMode(next));
               }}
               onOpenSignaturePad={() => setFormsModal({open: true, tab: 'signature'})}
               onAutoDetectLinks={() => void handleAutoDetectLinks()}
@@ -2340,6 +2688,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                 setFindReplaceModal({open: true, tab: initialTab ?? 'replace'})
               }
               onToast={pushToast}
+              onAnnounce={announceSr}
             />
           </div>
         )}
@@ -2888,6 +3237,24 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           onToast={pushToast}
         />
       )}
+
+      {/* Phase 5: First-run dismissible PDF Editor Coach Marks */}
+      <PdfCoachMarks visible={isEditing && !presentationMode && Boolean(pdfDoc)} />
+
+      {/* Phase 5: Version Snapshots & Revert to Original Modal */}
+      <PdfVersionSnapshotsModal
+        open={versionsOpen}
+        onClose={() => setVersionsOpen(false)}
+        fileName={tab.name}
+        snapshots={safetyRecovery.snapshots}
+        onRestoreSnapshot={handleRestoreSnapshot}
+        onRevertToOriginal={handleRevertToOriginal}
+        onCaptureManualSnapshot={async () => {
+          if (!pdfBytes) return;
+          await safetyRecovery.captureSnapshot('Manual Snapshot', pdfBytes);
+          pushToast('Saved PDF version snapshot locally', 'success');
+        }}
+      />
     </div>
   );
 };

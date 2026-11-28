@@ -31,6 +31,7 @@ import {
 import {normalizeRotation, sanitizePdfExternalUrl} from './pdfViewerUtils';
 import {PdfFontManager} from '../docs/pdfFonts';
 import {bakeAnnotationsAndOverlays} from './pdfPure';
+import {containsComplexUnicode, renderUnicodeTextToPngBytes} from './pdfUnicodeText';
 
 export const ESZ_ANNOT_NM_PREFIX = 'esz_';
 
@@ -742,38 +743,67 @@ export async function writePdfAnnotationsToBytes(
           ops.push(fillRgb && strokeRgb ? 'B' : fillRgb ? 'f' : 'S');
         }
 
-        // Render text lines
-        const padX = 5;
-        const padY = 4;
-        const lineHeightPt = fontSize * (ann.lineHeight ?? 1.35);
-        const lines = wrapFontText(safeText, pdfFont, fontSize, Math.max(20, bw - padX * 2));
-        let cursorY = by + bh - padY - fontSize * 0.85;
-        ops.push(`${fmt(tr)} ${fmt(tg)} ${fmt(tb)} rg`);
-        for (const line of lines) {
-          if (cursorY < by - fontSize) break;
-          if (line) {
-            let lineW = 0;
+        // Render text lines — use HarfBuzz Canvas PNG XObject fallback for Tamil & complex Unicode scripts
+        let complexTextImage: PDFImage | undefined;
+        const rawText = ann.text || '';
+        if (containsComplexUnicode(rawText)) {
+          const pngBytes = renderUnicodeTextToPngBytes({
+            text: rawText,
+            widthPt: bw,
+            heightPt: bh,
+            fontFamily: ann.fontFamily,
+            fontSizePt: fontSize,
+            colorHex: ann.color || '#0F172A',
+            bold: Boolean(ann.bold),
+            italic: Boolean(ann.italic),
+            underline: Boolean(ann.underline),
+            align: ann.align ?? 'left',
+            lineHeight: ann.lineHeight ?? 1.35,
+          });
+          if (pngBytes) {
             try {
-              lineW = pdfFont.widthOfTextAtSize(line, fontSize);
+              complexTextImage = await doc.embedPng(pngBytes);
+              ops.push(`q ${fmt(bw)} 0 0 ${fmt(bh)} ${fmt(bx)} ${fmt(by)} cm /Im1 Do Q`);
             } catch {
-              lineW = line.length * fontSize * 0.55;
-            }
-            let textX = bx + padX;
-            if (ann.align === 'center') textX = bx + Math.max(padX, (bw - lineW) / 2);
-            else if (ann.align === 'right') textX = bx + Math.max(padX, bw - padX - lineW);
-
-            const encoded = pdfFont.encodeText(line).toString();
-            ops.push(`BT /F1 ${fmt(fontSize)} Tf 1 0 0 1 ${fmt(textX)} ${fmt(cursorY)} Tm ${encoded} Tj ET`);
-            if (ann.underline) {
-              ops.push(`${fmt(tr)} ${fmt(tg)} ${fmt(tb)} RG 0.8 w ${fmt(textX)} ${fmt(cursorY - 1.5)} m ${fmt(textX + lineW)} ${fmt(cursorY - 1.5)} l S`);
+              complexTextImage = undefined;
             }
           }
-          cursorY -= lineHeightPt;
+        }
+
+        if (!complexTextImage) {
+          const padX = 5;
+          const padY = 4;
+          const lineHeightPt = fontSize * (ann.lineHeight ?? 1.35);
+          const lines = wrapFontText(safeText, pdfFont, fontSize, Math.max(20, bw - padX * 2));
+          let cursorY = by + bh - padY - fontSize * 0.85;
+          ops.push(`${fmt(tr)} ${fmt(tg)} ${fmt(tb)} rg`);
+          for (const line of lines) {
+            if (cursorY < by - fontSize) break;
+            if (line) {
+              let lineW = 0;
+              try {
+                lineW = pdfFont.widthOfTextAtSize(line, fontSize);
+              } catch {
+                lineW = line.length * fontSize * 0.55;
+              }
+              let textX = bx + padX;
+              if (ann.align === 'center') textX = bx + Math.max(padX, (bw - lineW) / 2);
+              else if (ann.align === 'right') textX = bx + Math.max(padX, bw - padX - lineW);
+
+              const encoded = pdfFont.encodeText(line).toString();
+              ops.push(`BT /F1 ${fmt(fontSize)} Tf 1 0 0 1 ${fmt(textX)} ${fmt(cursorY)} Tm ${encoded} Tj ET`);
+              if (ann.underline) {
+                ops.push(`${fmt(tr)} ${fmt(tg)} ${fmt(tb)} RG 0.8 w ${fmt(textX)} ${fmt(cursorY - 1.5)} m ${fmt(textX + lineW)} ${fmt(cursorY - 1.5)} l S`);
+              }
+            }
+            cursorY -= lineHeightPt;
+          }
         }
         ops.push('Q');
         apRef = createAppearanceFormStream(doc, rect, ops.join('\n'), {
           opacity: ann.opacity ?? 1,
-          font: pdfFont,
+          font: complexTextImage ? undefined : pdfFont,
+          image: complexTextImage,
         });
       }
 

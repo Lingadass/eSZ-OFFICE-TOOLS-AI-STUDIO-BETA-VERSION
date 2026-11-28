@@ -1,14 +1,20 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {useNavigate} from 'react-router-dom';
-import {Folder, Search, X} from 'lucide-react';
+import {Folder, Search, Sparkles, X} from 'lucide-react';
 import {filterFilesByQuery, formatBytes} from '../core/storage/fileRules';
 import {useWorkspaceStore} from '../core/workspace/useWorkspaceStore';
+import {
+  type PdfCommandAction,
+  dispatchPdfCommand,
+  filterPdfCommands,
+} from '../modules/pdf/pdfCommandBus';
 import {ModuleIcon} from './FileThumb';
 
 export const SearchPalette: React.FC = () => {
   const navigate = useNavigate();
   const inputRef = useRef<HTMLInputElement>(null);
-  const {searchOpen, setSearchOpen, files, folders, openFileInTab} = useWorkspaceStore();
+  const {searchOpen, setSearchOpen, files, folders, tabs, activeTabId, openFileInTab} =
+    useWorkspaceStore();
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -17,6 +23,12 @@ export const SearchPalette: React.FC = () => {
       setTimeout(() => inputRef.current?.focus(), 20);
     }
   }, [searchOpen]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.fileId === activeTabId) ?? null,
+    [tabs, activeTabId],
+  );
+  const isPdfActive = activeTab?.moduleType === 'pdf';
 
   const matchedFiles = useMemo(
     () => filterFilesByQuery(files, query).slice(0, 8),
@@ -28,13 +40,33 @@ export const SearchPalette: React.FC = () => {
     return folders.filter((f) => f.name.toLowerCase().includes(q)).slice(0, 4);
   }, [folders, query]);
 
+  const matchedPdfCommands = useMemo(() => {
+    if (!query.trim() && !isPdfActive) return [];
+    return filterPdfCommands(query, isPdfActive ? 8 : 6);
+  }, [query, isPdfActive]);
+
+  const handleRunPdfCommand = async (cmd: PdfCommandAction) => {
+    setSearchOpen(false);
+    if (!isPdfActive) {
+      const pdfFile = files.find((f) => f.moduleType === 'pdf' && !f.isTrashed);
+      if (pdfFile) {
+        await openFileInTab(pdfFile.id);
+      }
+    }
+    navigate('/workspace');
+    window.setTimeout(() => {
+      dispatchPdfCommand(cmd.id);
+    }, 60);
+  };
+
   if (!searchOpen) return null;
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Search files and folders"
+      aria-label="Search files, folders, and PDF actions"
+      data-testid="command-palette-dialog"
       className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-16 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) setSearchOpen(false);
@@ -45,14 +77,15 @@ export const SearchPalette: React.FC = () => {
           <Search className="h-4 w-4 text-slate-400" />
           <input
             ref={inputRef}
+            data-testid="command-palette-input"
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') setSearchOpen(false);
             }}
-            placeholder="Search documents, spreadsheets, PDFs, or folders..."
-            aria-label="Search local files"
+            placeholder="Search files, folders, or PDF actions (compare, optimize, redact, OCR)..."
+            aria-label="Search local files and PDF commands"
             className="w-full bg-transparent text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none dark:text-slate-100"
           />
           <button
@@ -66,12 +99,46 @@ export const SearchPalette: React.FC = () => {
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2">
-          {matchedFiles.length === 0 && matchedFolders.length === 0 ? (
+          {matchedFiles.length === 0 &&
+          matchedFolders.length === 0 &&
+          matchedPdfCommands.length === 0 ? (
             <div className="px-4 py-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No matching files or folders found on this device.
+              No matching files, folders, or PDF actions found on this device.
             </div>
           ) : (
             <>
+              {matchedPdfCommands.length > 0 && (
+                <div className="mb-2">
+                  <div className="px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400">
+                    PDF Editor Actions
+                  </div>
+                  {matchedPdfCommands.map((cmd) => (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      data-testid={`cmd-${cmd.id}`}
+                      onClick={() => void handleRunPdfCommand(cmd)}
+                      className="flex w-full min-h-[44px] items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-sm text-slate-800 hover:bg-blue-50/70 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Sparkles className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <span className="truncate font-medium">{cmd.label}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <span className="hidden text-[10px] font-medium text-slate-400 sm:inline">
+                          {cmd.category}
+                        </span>
+                        {cmd.shortcut && (
+                          <kbd className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            {cmd.shortcut}
+                          </kbd>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {matchedFolders.length > 0 && (
                 <div className="mb-2">
                   <div className="px-3 py-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">

@@ -4,6 +4,7 @@ import {AppShell} from './shell/AppShell';
 import {ErrorBoundary} from './shell/ErrorBoundary';
 import {FileManagerView} from './shell/FileManagerView';
 import {HomeView} from './shell/HomeView';
+import {ImplementationReportView} from './shell/ImplementationReportView';
 import {LicensesView, PrivacyPolicyView, TermsView} from './shell/LegalViews';
 import {SettingsView} from './shell/SettingsView';
 import {WorkspaceView} from './shell/WorkspaceView';
@@ -20,6 +21,7 @@ export default function App() {
             <Route path="/files" element={<FileManagerView />} />
             <Route path="/workspace" element={<WorkspaceView />} />
             <Route path="/settings" element={<SettingsView />} />
+            <Route path="/implementation-report" element={<ImplementationReportView />} />
             <Route path="/privacy-policy" element={<PrivacyPolicyView />} />
             <Route path="/terms" element={<TermsView />} />
             <Route path="/licenses" element={<LicensesView />} />

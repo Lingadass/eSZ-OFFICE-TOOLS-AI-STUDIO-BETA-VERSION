@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import type {PdfAnnotationTool} from './pdfTypes';
 import {useEditStore} from './useEditStore';
-import {BUILTIN_STAMPS} from './pdfEditStrings';
+import {BUILTIN_STAMPS, PDF_UI_STRINGS} from './pdfEditStrings';
 
 export interface PdfToolRailProps {
   fileId: string;
@@ -45,6 +45,7 @@ export interface PdfToolRailProps {
   onAutoDetectLinks?: () => void;
   onOpenFindReplaceRedact?: (tab?: 'replace' | 'redact') => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  onAnnounce?: (message: string) => void;
 }
 
 type FlyoutGroup =
@@ -103,9 +104,11 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
   onAutoDetectLinks,
   onOpenFindReplaceRedact,
   onToast,
+  onAnnounce,
 }) => {
   const docState = useEditStore((s) => s.docs[fileId]);
   const customStamps = useEditStore((s) => s.customStamps);
+  const stylusFirstMode = useEditStore((s) => s.stylusFirstMode);
   const activeTool: PdfAnnotationTool = docState?.activeTool ?? 'select';
   const pendingStamp = docState?.pendingStamp ?? {name: 'Approved', label: 'APPROVED', color: '#15803D', isDynamic: false};
 
@@ -121,13 +124,14 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
     onToggleHandTool(false);
     useEditStore.getState().setActiveTool(fileId, tool);
     setOpenFlyout(null);
+    onAnnounce?.(PDF_UI_STRINGS.announcements.toolSelected(tool));
   };
 
   const isGroupActive = (tools: Array<{id: PdfAnnotationTool}>) =>
     !handTool && tools.some((t) => t.id === activeTool);
 
   const railBtnClass = (active: boolean) =>
-    `relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${
+    `relative flex h-11 w-11 shrink-0 items-center justify-center rounded-lg transition-colors md:h-9 md:w-9 ${
       active
         ? 'bg-blue-600 text-white shadow-xs'
         : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
@@ -483,11 +487,15 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
   return (
     <aside
       data-pdf-tool-rail="true"
+      role="toolbar"
+      aria-label="PDF annotation and editing tools"
       className="relative z-20 flex shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-200 bg-white px-2 py-1.5 md:w-12 md:flex-col md:overflow-visible md:border-r md:border-t-0 md:px-0 md:py-2 dark:border-slate-800 dark:bg-slate-900"
     >
       {/* Select & Hand */}
       <button
         type="button"
+        aria-label="Select and Text Markup (V)"
+        aria-pressed={!handTool && activeTool === 'select'}
         title="Select & Text Markup (V)"
         onClick={() => selectTool('select')}
         className={railBtnClass(!handTool && activeTool === 'select')}
@@ -636,12 +644,49 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
       {/* Redact & Find/Replace */}
       <button
         type="button"
+        aria-label="Redact, Search and Redact, or Find and Replace Text"
         title="Redact, Search & Redact (PII), or Find & Replace Text"
         onClick={() => setOpenFlyout(openFlyout === 'redact' ? null : 'redact')}
         className={railBtnClass(!handTool && activeTool === 'redact')}
       >
         <ShieldAlert className="h-4 w-4" />
         <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
+      </button>
+
+      <span className="mx-0.5 h-5 w-px bg-slate-200 md:my-0.5 md:h-px md:w-6 dark:bg-slate-700" />
+
+      {/* Phase 5: Stylus-First Mode toggle (tablet palm/finger rejection) */}
+      <button
+        type="button"
+        data-testid="pdf-stylus-first-btn"
+        aria-label={PDF_UI_STRINGS.stylusFirst.label}
+        aria-pressed={stylusFirstMode}
+        title={
+          stylusFirstMode
+            ? PDF_UI_STRINGS.stylusFirst.activeHint
+            : PDF_UI_STRINGS.stylusFirst.inactiveHint
+        }
+        onClick={() => {
+          const next = !stylusFirstMode;
+          useEditStore.getState().setStylusFirstMode(next);
+          onToast?.(
+            next
+              ? PDF_UI_STRINGS.stylusFirst.activeHint
+              : PDF_UI_STRINGS.stylusFirst.inactiveHint,
+            'info',
+          );
+          onAnnounce?.(PDF_UI_STRINGS.announcements.stylusMode(next));
+        }}
+        className={`relative flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border transition-colors md:h-9 md:w-9 ${
+          stylusFirstMode
+            ? 'border-violet-500 bg-violet-600 text-white shadow-xs'
+            : 'border-transparent text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white'
+        }`}
+      >
+        <PenTool className="h-3.5 w-3.5" />
+        <span className="absolute bottom-0.5 right-0.5 text-[7px] font-black leading-none tracking-tighter">
+          PEN
+        </span>
       </button>
 
       {renderFlyout()}
