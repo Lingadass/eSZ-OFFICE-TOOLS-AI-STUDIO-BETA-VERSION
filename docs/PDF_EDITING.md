@@ -1,7 +1,7 @@
-# eSZ OFFICE — PDF Editing Guide (Phases 0–3)
+# eSZ OFFICE — PDF Editing Guide (Phases 0–4)
 
 ## Overview
-eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–3 deliver a standard-compliant PDF annotation suite, direct PDF content-editing toolkit, interactive AcroForm filling & Form Designer, and upgraded visible Signatures suite on top of the virtualized PDF viewer while preserving all STEP 1a/1b performance guarantees (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
+eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–4 deliver a standard-compliant PDF annotation suite, direct PDF content-editing toolkit, interactive AcroForm filling & Form Designer, visible Signatures suite, visual/text PDF comparison, optimization presets, extended Office/Markdown converters, attachments & OCG layers panels, File Vault batch PDF operations, and PDF/A & Accessibility auditing — while preserving all STEP 1a/1b performance guarantees (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
 
 ## Implemented Capabilities
 
@@ -72,6 +72,29 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–3 de
    - **Import** form data from **JSON**, **CSV**, **XFDF**, or **FDF** files into matching fields.
    - **Clear Form** (with inline confirmation) and **Flatten Form** (permanently bakes filled values into static page content via `form.flatten()` with inline confirmation).
 
+### Phase 4 — Organize, Optimize & Convert (Extended)
+1. **Compare Two PDFs (`PdfCompareModal.tsx` & `pdfPhase04.ts`)**:
+   - Compare the active PDF against another PDF from your File Vault or local disk completely offline.
+   - **Visual Diff Overlay & Side-by-Side**: Highlights removed pixels in crimson and added pixels in royal blue with an adjustable sensitivity slider and pixel-delta percentage, or switches to side-by-side page inspection.
+   - **Text Diff Report**: Deterministic LCS line-by-line text comparison per page with added/removed summary badges and page jump pills.
+2. **Optimize Presets (`PdfOptimizeAndAuditModal.tsx`)**:
+   - One-click **Web (Balanced)**, **Print (High Quality)**, and **Smallest File** presets with live **Before → After** size & percentage savings preview before applying or saving a copy.
+   - Configurable JPEG downsampling (DPI & quality), **Linearize for Fast Web View** (`@mssio/qpdf-wasm`), metadata scrubbing (Author, Title, Producer, XMP), and embedded attachment stripping.
+3. **Extended Offline Converters (`PdfSecurityAndConvertModal.tsx`)**:
+   - **PDF → Word / Docs (`.docx`)** *(Best-effort)*: Extracts headings and paragraphs directly into an editable Docs file saved in your File Vault.
+   - **PDF → Markdown / Plain Text (`.md` / `.txt`)**: Exports structured Markdown or plain text across all pages.
+   - **PDF → Sheets (`.xlsx`)** *(Best-effort)*: Heuristic row/column gap table detection into a multi-sheet workbook saved in your File Vault.
+   - **PDF → Slides (`.pptx`)** *(Best-effort)*: Converts each page into a presentation slide (with optional rendered page snapshot images + extracted speaker notes) saved directly in your File Vault.
+   - Keeps existing **Images → PDF**, **PDF → Images (`.zip`)**, **Office/Text → PDF**, and **OCR to Searchable PDF**.
+4. **Attachments & Layers (OCG) Sidebar Panels (`PdfAttachmentsAndLayersPanel.tsx`)**:
+   - **Attachments (Paperclip tab)**: List embedded `/Names /EmbeddedFiles`, extract/download individual attachments, and add or remove attachments in Edit mode.
+   - **Layers / OCG (Layers tab)**: List Optional Content Groups (`/OCProperties /OCGs`) and toggle/save visibility states (`/D /ON` and `/D /OFF`). Zero DOM `<canvas>` elements are rendered in the sidebar.
+5. **Batch PDF Operations in File Vault (`FileManagerView.tsx` & `PdfBatchOperationsModal.tsx`)**:
+   - Multi-select PDFs directly in the local File Manager (or click **Select All PDFs**) and launch **Batch PDF Tools** to run **Batch Optimize**, **Merge Selected PDFs**, **Batch Watermark & Page Numbers**, **Batch Export Markdown (`.zip`)**, or **Batch Flatten Forms & Scrub Metadata** with live progress and per-file summaries without overwriting originals.
+6. **PDF/A Archival Check (Report Only) & Accessibility Checker (`PdfOptimizeAndAuditModal.tsx`)**:
+   - **PDF/A Check (Report Only)**: Inspects encryption, XMP `/Metadata` stream, `/OutputIntents` color profile, catalog JavaScript, and embedded fonts.
+   - **Accessibility Checker + Quick Fix**: Audits Document Title, `/Lang`, `/ViewerPreferences /DisplayDocTitle`, Tagged PDF (`/StructTreeRoot` + `/MarkInfo`), and Image `/Alt` tags — with an inline **Quick Fix** form to write Title, BCP-47 Language (e.g., `en-US`, `ta-IN`, `hi-IN`), and `DisplayDocTitle` directly into the PDF.
+
 ## Edit Mode Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -102,4 +125,6 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–3 de
 - **In-place text editing & Find/Replace**: Complex PDFs with heavy multi-column kerning, rotated/curved text paths, gradient/photo backgrounds behind text, or non-Latin scripts outside the bundled open-source font glyph sets may show minor metric reflow or background patch seams. Use **Revert** or `Ctrl+Z` at any time.
 - **Image replacement / extraction**: Existing image extraction captures the rendered visual region at current display resolution; replacing or moving covers the original region using the sampled page background color.
 - **Password-protected PDFs**: Encrypted PDFs must be unlocked/decrypted via **Protect** before writing modified content streams, bookmarks, AcroForms, or annotation dictionaries.
-- **Zero new dependencies**: Phases 0–3 added zero npm packages; everything runs offline on existing `pdf-lib`, `pdfjs-dist`, `zustand`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).
+- **PDF/A Archival Check (Report Only)**: Checks structural PDF/A readiness indicators locally and reports Pass/Warn/Fail findings; it does not perform full ISO 19005 color-space/font-subset PDF/A conversion.
+- **PDF → Docs / Sheets / Slides Converters (Best-effort)**: Text-based PDFs convert cleanly into headings, paragraphs, heuristic tables, and slides. Scanned PDFs should be run through **OCR** first, and complex multi-column magazine layouts may require light formatting adjustments after opening in Docs/Sheets/Slides.
+- **Zero new dependencies**: Phases 0–4 added zero npm packages; everything runs offline on existing `pdf-lib`, `pdfjs-dist`, `@mssio/qpdf-wasm`, `jszip`, `xlsx`, `zustand`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).

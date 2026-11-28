@@ -12,8 +12,10 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileDiff,
   FileImage,
   FileText,
+  Gauge,
   Hand,
   Hash,
   Layers,
@@ -23,6 +25,7 @@ import {
   Minimize2,
   Moon,
   PanelLeft,
+  Paperclip,
   PenTool,
   Presentation,
   Printer,
@@ -33,6 +36,7 @@ import {
   ScanText,
   ScrollText,
   Search,
+  ShieldCheck,
   Star,
   Sun,
   Undo2,
@@ -90,6 +94,9 @@ import {PdfPageThumbnailsSidebar} from './PdfPageThumbnailsSidebar';
 import {PdfBookmarksEditor} from './PdfBookmarksEditor';
 import {PdfFindReplaceRedactModal} from './PdfFindReplaceRedactModal';
 import {PdfFormDesigner} from './PdfFormDesigner';
+import {PdfAttachmentsAndLayersPanel} from './PdfAttachmentsAndLayersPanel';
+import {PdfCompareModal} from './PdfCompareModal';
+import {PdfOptimizeAndAuditModal} from './PdfOptimizeAndAuditModal';
 import {usePdfForms} from './usePdfForms';
 import {applyTextEditsToPdfBytes, detectUrlsInPdfDocument} from './pdfTextEdit';
 import {applyImageEditsToPdfBytes} from './pdfImageEdit';
@@ -185,12 +192,19 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
   const [presentationMode, setPresentationMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Sidebar (Thumbnails / Outline)
+  // Sidebar (Thumbnails / Outline / Attachments / Layers)
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   );
-  const [sidebarTab, setSidebarTab] = useState<'thumbnails' | 'outline'>('thumbnails');
+  const [sidebarTab, setSidebarTab] = useState<'thumbnails' | 'outline' | 'attachments' | 'layers'>(
+    'thumbnails',
+  );
   const [outline, setOutline] = useState<PdfOutlineItem[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [optimizeAuditModal, setOptimizeAuditModal] = useState<{
+    open: boolean;
+    tab: 'optimize' | 'audit';
+  }>({open: false, tab: 'optimize'});
 
   // Search state (match-level highlights + case sensitivity)
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1981,6 +1995,39 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
           <button
             type="button"
+            data-testid="pdf-btn-compare"
+            onClick={() => setCompareOpen(true)}
+            title="Compare two PDFs (Visual Diff & Text Diff)"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <FileDiff className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            <span className="hidden lg:inline">Compare</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-btn-optimize"
+            onClick={() => setOptimizeAuditModal({open: true, tab: 'optimize'})}
+            title="Optimize PDF size (Web / Print / Smallest)"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <Gauge className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            <span className="hidden lg:inline">Optimize</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-btn-audit"
+            onClick={() => setOptimizeAuditModal({open: true, tab: 'audit'})}
+            title="PDF/A archival check & Accessibility checker"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            <span className="hidden xl:inline">Check</span>
+          </button>
+
+          <button
+            type="button"
             data-testid="pdf-btn-page-numbers"
             onClick={() => setOverlaysModal({open: true, tab: 'page-numbers'})}
             title="Page numbers, Header/Footer & Watermark"
@@ -2297,14 +2344,15 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           </div>
         )}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Sidebar: Thumbnails & Outline (overlay on <lg viewports so mobile canvas stays full width) */}
+        {/* Left Sidebar: Thumbnails, Outline, Attachments & Layers */}
         {sidebarOpen && pdfDoc && (
-          <aside className="absolute inset-y-0 left-0 z-20 flex w-48 shrink-0 flex-col border-r border-slate-200 bg-white shadow-xl lg:static lg:shadow-none dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center gap-1 border-b border-slate-200 p-1.5 dark:border-slate-800">
+          <aside className="absolute inset-y-0 left-0 z-20 flex w-52 shrink-0 flex-col border-r border-slate-200 bg-white shadow-xl lg:static lg:shadow-none dark:border-slate-800 dark:bg-slate-900">
+            <div className="grid grid-cols-4 items-center gap-0.5 border-b border-slate-200 p-1.5 dark:border-slate-800">
               <button
                 type="button"
+                data-testid="pdf-sidebar-tab-thumbnails"
                 onClick={() => setSidebarTab('thumbnails')}
-                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${
+                className={`rounded-lg py-1.5 text-[11px] font-semibold ${
                   sidebarTab === 'thumbnails'
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -2314,8 +2362,9 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="pdf-sidebar-tab-outline"
                 onClick={() => setSidebarTab('outline')}
-                className={`flex-1 rounded-lg py-1.5 text-xs font-semibold ${
+                className={`rounded-lg py-1.5 text-[11px] font-semibold ${
                   sidebarTab === 'outline'
                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                     : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
@@ -2325,11 +2374,31 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setSidebarOpen(false)}
-                aria-label="Close pages sidebar"
-                className="flex h-7 w-7 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 lg:hidden dark:hover:bg-slate-800"
+                data-testid="pdf-sidebar-tab-attachments"
+                onClick={() => setSidebarTab('attachments')}
+                title="Embedded file attachments"
+                className={`inline-flex items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-semibold ${
+                  sidebarTab === 'attachments'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                }`}
               >
-                <X className="h-3.5 w-3.5" />
+                <Paperclip className="h-3 w-3" />
+                <span className="sr-only">Attachments</span>
+              </button>
+              <button
+                type="button"
+                data-testid="pdf-sidebar-tab-layers"
+                onClick={() => setSidebarTab('layers')}
+                title="Optional Content Groups (Layers)"
+                className={`inline-flex items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-semibold ${
+                  sidebarTab === 'layers'
+                    ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                <span className="sr-only">Layers</span>
               </button>
             </div>
 
@@ -2351,6 +2420,14 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                   onCreateNewPdf={async (name, bytes) => {
                     await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
                   }}
+                  onToast={pushToast}
+                />
+              ) : sidebarTab === 'attachments' || sidebarTab === 'layers' ? (
+                <PdfAttachmentsAndLayersPanel
+                  mode={sidebarTab}
+                  pdfBytes={pdfBytes}
+                  isEditing={isEditing}
+                  onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
                   onToast={pushToast}
                 />
               ) : isEditing && pdfBytes && pdfDoc ? (
@@ -2754,6 +2831,37 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               false,
             );
           }}
+          onCreateNewPdf={async (name, bytes) => {
+            await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
+          }}
+          onCreateVaultFile={async (name, moduleType, bytes) => {
+            await createFileFromBytes(name, moduleType, bytes, fileRecord?.folderId ?? null, true);
+          }}
+          onToast={pushToast}
+        />
+      )}
+
+      {/* Phase 4: Compare Two PDFs Modal */}
+      {pdfBytes && (
+        <PdfCompareModal
+          open={compareOpen}
+          onClose={() => setCompareOpen(false)}
+          fileName={tab.name}
+          pdfBytes={pdfBytes}
+          vaultPdfFiles={vaultPdfFiles}
+          onToast={pushToast}
+        />
+      )}
+
+      {/* Phase 4: Optimize Presets, PDF/A Check & Accessibility Checker */}
+      {pdfBytes && (
+        <PdfOptimizeAndAuditModal
+          open={optimizeAuditModal.open}
+          initialTab={optimizeAuditModal.tab}
+          onClose={() => setOptimizeAuditModal((m) => ({...m, open: false}))}
+          fileName={tab.name}
+          pdfBytes={pdfBytes}
+          onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
           onCreateNewPdf={async (name, bytes) => {
             await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
           }}

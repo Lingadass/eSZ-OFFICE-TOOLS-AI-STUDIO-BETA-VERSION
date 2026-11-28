@@ -157,6 +157,16 @@ export async function compressPdfWithQpdf(pdfBytes: Uint8Array): Promise<Uint8Ar
   }
 }
 
+export async function linearizePdfWithQpdf(pdfBytes: Uint8Array): Promise<Uint8Array> {
+  const qpdf = await getQpdfInstance();
+  try {
+    const res = await qpdf.linearize(pdfBytes.slice());
+    return new Uint8Array(res.output);
+  } finally {
+    qpdf.terminate();
+  }
+}
+
 /**
  * True pixel-level redaction: for pages containing redact boxes, renders the page via pdf.js,
  * paints solid opaque black over redacted regions, and replaces those pages in pdf-lib so

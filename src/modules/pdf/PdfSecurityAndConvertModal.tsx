@@ -1,8 +1,11 @@
 import React, {useState} from 'react';
 import {
+  FileCode2,
   FileImage,
+  FileSpreadsheet,
   FileText,
   Lock,
+  Presentation,
   ScanText,
   ShieldAlert,
   Unlock,
@@ -19,6 +22,12 @@ import {
   officeFileToPdfBestEffort,
   pdfToImagesZip,
 } from './pdfConvert';
+import {
+  pdfToDocsHtmlAndDocx,
+  pdfToSheetsWorkbookAndXlsx,
+  pdfToSlidesDeckAndPptx,
+  pdfToTextAndMarkdown,
+} from './pdfPhase04';
 import {runOcrToSearchablePdf, type OcrProgressUpdate} from './pdfOcrWorker';
 import {parsePageRange, textToPdfBytes} from './pdfPure';
 import type {PdfAnnotationItem} from './pdfTypes';
@@ -35,6 +44,11 @@ interface PdfSecurityAndConvertModalProps {
   onApplyBytes: (nextBytes: Uint8Array, summary: string, nextPassword?: string) => void;
   onClearRedactions: () => void;
   onCreateNewPdf: (name: string, bytes: Uint8Array) => Promise<void>;
+  onCreateVaultFile?: (
+    name: string,
+    moduleType: 'pdf' | 'docs' | 'sheets' | 'slides',
+    bytes: Uint8Array,
+  ) => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
@@ -50,6 +64,7 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
   onApplyBytes,
   onClearRedactions,
   onCreateNewPdf,
+  onCreateVaultFile,
   onToast,
 }) => {
   const [tab, setTab] = useState<'security' | 'convert' | 'ocr'>(initialTab);
@@ -67,6 +82,7 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
   // Convert states
   const [exportImgFormat, setExportImgFormat] = useState<'png' | 'jpeg'>('png');
   const [exportImgProgress, setExportImgProgress] = useState<string>('');
+  const [slidesIncludeImages, setSlidesIncludeImages] = useState(true);
   const [plainTextTitle, setPlainTextTitle] = useState('');
   const [plainTextBody, setPlainTextBody] = useState('');
 
@@ -230,6 +246,107 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
       onClose();
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Text to PDF failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePdfToDocs = async () => {
+    setBusy(true);
+    try {
+      const {docxBytes, pageCount} = await pdfToDocsHtmlAndDocx(pdfBytes, baseName);
+      const outName = `${baseName}.docx`;
+      if (onCreateVaultFile) {
+        await onCreateVaultFile(outName, 'docs', docxBytes);
+        onToast(`Converted ${pageCount} page(s) to Docs ("${outName}") in your vault.`, 'success');
+        onClose();
+      } else {
+        await saveBlobToDevice(
+          new Blob([new Uint8Array(docxBytes)], {
+            type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          }),
+          outName,
+          'docs',
+        );
+        onToast(`Downloaded "${outName}".`, 'success');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'PDF to Docs conversion failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePdfToMarkdownOrText = async (format: 'md' | 'txt') => {
+    setBusy(true);
+    try {
+      const {plainText, markdown, pageCount} = await pdfToTextAndMarkdown(pdfBytes);
+      const content = format === 'md' ? markdown : plainText;
+      const outName = `${baseName}.${format}`;
+      const blob = new Blob([content], {
+        type: format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8',
+      });
+      await saveBlobToDevice(blob, outName, 'docs');
+      onToast(`Exported ${pageCount} page(s) as "${outName}".`, 'success');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Text/Markdown export failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePdfToSheets = async () => {
+    setBusy(true);
+    try {
+      const {xlsxBytes, rowCount, pageCount} = await pdfToSheetsWorkbookAndXlsx(pdfBytes, baseName);
+      const outName = `${baseName}.xlsx`;
+      if (onCreateVaultFile) {
+        await onCreateVaultFile(outName, 'sheets', xlsxBytes);
+        onToast(
+          `Extracted ${rowCount} row(s) across ${pageCount} page(s) into "${outName}".`,
+          'success',
+        );
+        onClose();
+      } else {
+        await saveBlobToDevice(
+          new Blob([new Uint8Array(xlsxBytes)], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          }),
+          outName,
+          'sheets',
+        );
+        onToast(`Downloaded "${outName}".`, 'success');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'PDF to Sheets conversion failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePdfToSlides = async () => {
+    setBusy(true);
+    try {
+      const {pptxBytes, slideCount} = await pdfToSlidesDeckAndPptx(pdfBytes, baseName, {
+        includePageImages: slidesIncludeImages,
+      });
+      const outName = `${baseName}.pptx`;
+      if (onCreateVaultFile) {
+        await onCreateVaultFile(outName, 'slides', pptxBytes);
+        onToast(`Created ${slideCount}-slide deck "${outName}" in your vault.`, 'success');
+        onClose();
+      } else {
+        await saveBlobToDevice(
+          new Blob([new Uint8Array(pptxBytes)], {
+            type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          }),
+          outName,
+          'slides',
+        );
+        onToast(`Downloaded "${outName}".`, 'success');
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'PDF to Slides conversion failed.', 'error');
     } finally {
       setBusy(false);
     }
@@ -448,7 +565,124 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
           )}
 
           {tab === 'convert' && (
-            <div className="grid gap-5 lg:grid-cols-2">
+            <div className="space-y-5">
+              {/* Phase 4 Extended Converters: Current PDF -> Office / Markdown */}
+              <div className="space-y-3 rounded-2xl border border-blue-200/80 bg-blue-50/40 p-4 dark:border-blue-900/60 dark:bg-blue-950/20">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Convert Current PDF to Office &amp; Markdown
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Best-effort offline converters. Office exports open directly in eSZ Docs, Sheets, and Slides.
+                  </p>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <FileText className="h-4 w-4 text-blue-700 dark:text-blue-400" />
+                        PDF → Word / Docs (.docx)
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Best-effort headings &amp; paragraph extraction into an editable Docs file in your vault.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="pdf-convert-to-docs"
+                      onClick={() => void handlePdfToDocs()}
+                      className="min-h-[36px] rounded-lg bg-blue-700 px-3 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                    >
+                      Convert to .docx
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <FileCode2 className="h-4 w-4 text-slate-700 dark:text-slate-300" />
+                        PDF → Markdown / Text
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Exports clean structured Markdown (.md) or plain text (.txt) across all pages.
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        data-testid="pdf-convert-to-md"
+                        onClick={() => void handlePdfToMarkdownOrText('md')}
+                        className="min-h-[36px] flex-1 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-slate-100 dark:text-slate-900"
+                      >
+                        Download .md
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handlePdfToMarkdownOrText('txt')}
+                        className="min-h-[36px] rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+                      >
+                        .txt
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-700 dark:text-emerald-400" />
+                        PDF → Sheets (.xlsx)
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Best-effort row &amp; column table detection saved as a multi-sheet workbook in your vault.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="pdf-convert-to-sheets"
+                      onClick={() => void handlePdfToSheets()}
+                      className="min-h-[36px] rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    >
+                      Extract Tables to .xlsx
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <Presentation className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                        PDF → Slides (.pptx)
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        Best-effort deck export placing each PDF page onto a presentation slide with speaker notes.
+                      </p>
+                      <label className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={slidesIncludeImages}
+                          onChange={(e) => setSlidesIncludeImages(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                        Embed page snapshots as slide images
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="pdf-convert-to-slides"
+                      onClick={() => void handlePdfToSlides()}
+                      className="min-h-[36px] rounded-lg bg-amber-600 px-3 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                    >
+                      Convert to .pptx
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-5 lg:grid-cols-2">
               {/* PDF -> Images */}
               <div className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-slate-800">
                 <div className="flex items-center gap-2">
@@ -556,6 +790,7 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
                   Create PDF from Text
                 </button>
               </form>
+              </div>
             </div>
           )}
 

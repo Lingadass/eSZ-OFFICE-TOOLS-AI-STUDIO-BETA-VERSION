@@ -8,6 +8,7 @@ import {
   Folder,
   FolderInput,
   FolderPlus,
+  Layers,
   LayoutGrid,
   List,
   RotateCcw,
@@ -33,6 +34,10 @@ import type {
 } from '../core/types';
 import {useWorkspaceStore} from '../core/workspace/useWorkspaceStore';
 import {DocumentThumbnail, ModuleIcon} from './FileThumb';
+
+const PdfBatchOperationsModal = React.lazy(
+  () => import('../modules/pdf/PdfBatchOperationsModal'),
+);
 
 export const FileManagerView: React.FC = () => {
   const navigate = useNavigate();
@@ -60,6 +65,8 @@ export const FileManagerView: React.FC = () => {
     restoreFolderById,
     deleteForeverById,
     emptyAllTrash,
+    createFileFromBytes,
+    pushToast,
   } = useWorkspaceStore();
 
   const [query, setQuery] = useState('');
@@ -67,7 +74,7 @@ export const FileManagerView: React.FC = () => {
   const [sortDir, setSortDir] = useState<SortDirection>('desc');
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
 
-  // Dialog states
+  // Dialog & batch selection states
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [renameTarget, setRenameTarget] = useState<{
@@ -77,6 +84,8 @@ export const FileManagerView: React.FC = () => {
   } | null>(null);
   const [moveTarget, setMoveTarget] = useState<OfficeFileRecord | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(() => new Set());
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
 
   const breadcrumbs = useMemo(
     () => (currentView === 'all' ? buildFolderBreadcrumbs(currentFolderId, folders) : []),
@@ -114,6 +123,35 @@ export const FileManagerView: React.FC = () => {
     if (view !== 'all') next.set('view', view);
     if (folderId) next.set('folder', folderId);
     setSearchParams(next);
+    setSelectedFileIds(new Set());
+  };
+
+  const selectedPdfs = useMemo(
+    () =>
+      visibleFiles.filter(
+        (f) => selectedFileIds.has(f.id) && f.moduleType === 'pdf',
+      ),
+    [visibleFiles, selectedFileIds],
+  );
+
+  const visiblePdfCount = useMemo(
+    () => visibleFiles.filter((f) => f.moduleType === 'pdf').length,
+    [visibleFiles],
+  );
+
+  const toggleSelectFile = (fileId: string) => {
+    setSelectedFileIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileId)) next.delete(fileId);
+      else next.add(fileId);
+      return next;
+    });
+  };
+
+  const selectAllVisiblePdfs = () => {
+    setSelectedFileIds(
+      new Set(visibleFiles.filter((f) => f.moduleType === 'pdf').map((f) => f.id)),
+    );
   };
 
   const handleOpenFile = async (fileId: string) => {
@@ -309,6 +347,52 @@ export const FileManagerView: React.FC = () => {
         </div>
       </div>
 
+      {/* Phase 4: Multi-File Selection & Batch PDF Operations Bar */}
+      {currentView !== 'trash' && (selectedFileIds.size > 0 || visiblePdfCount >= 1) && (
+        <div
+          data-testid="vault-batch-bar"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/70"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-700 dark:text-slate-200">
+              {selectedFileIds.size > 0
+                ? `${selectedFileIds.size} selected (${selectedPdfs.length} PDF${selectedPdfs.length === 1 ? '' : 's'})`
+                : 'Select files for batch PDF operations'}
+            </span>
+            {visiblePdfCount > 0 && (
+              <button
+                type="button"
+                data-testid="vault-select-all-pdfs-btn"
+                onClick={selectAllVisiblePdfs}
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Select All PDFs ({visiblePdfCount})
+              </button>
+            )}
+            {selectedFileIds.size > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedFileIds(new Set())}
+                className="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-slate-800 dark:text-slate-400"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={selectedPdfs.length === 0}
+            data-testid="vault-batch-pdf-btn"
+            onClick={() => setBatchModalOpen(true)}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-blue-700 px-3.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-45"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            Batch PDF Tools{selectedPdfs.length > 0 ? ` (${selectedPdfs.length})` : ''}
+          </button>
+        </div>
+      )}
+
       {/* Folder Breadcrumbs */}
       {currentView === 'all' && (
         <nav aria-label="Folder breadcrumbs" className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -434,11 +518,28 @@ export const FileManagerView: React.FC = () => {
         </div>
       ) : viewMode === 'grid' ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleFiles.map((file) => (
+          {visibleFiles.map((file) => {
+            const isSelected = selectedFileIds.has(file.id);
+            return (
             <article
               key={file.id}
-              className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 transition-colors hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+              className={`relative flex flex-col justify-between gap-3 rounded-2xl border bg-white p-4 transition-colors dark:bg-slate-900 ${
+                isSelected
+                  ? 'border-blue-600 ring-1 ring-blue-600 dark:border-blue-500'
+                  : 'border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700'
+              }`}
             >
+              {currentView !== 'trash' && (
+                <label className="absolute top-3 right-3 z-10 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md bg-white/90 shadow-xs ring-1 ring-slate-200 dark:bg-slate-900/90 dark:ring-slate-700">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${file.name}`}
+                    checked={isSelected}
+                    onChange={() => toggleSelectFile(file.id)}
+                    className="h-3.5 w-3.5 accent-blue-600"
+                  />
+                </label>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -541,7 +642,8 @@ export const FileManagerView: React.FC = () => {
                 )}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800">
@@ -550,6 +652,15 @@ export const FileManagerView: React.FC = () => {
               key={file.id}
               className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60"
             >
+              {currentView !== 'trash' && (
+                <input
+                  type="checkbox"
+                  aria-label={`Select ${file.name}`}
+                  checked={selectedFileIds.has(file.id)}
+                  onChange={() => toggleSelectFile(file.id)}
+                  className="h-4 w-4 shrink-0 accent-blue-600"
+                />
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -830,6 +941,22 @@ export const FileManagerView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Phase 4: Batch PDF Operations Modal (lazy-loaded to keep main PWA chunk small) */}
+      {batchModalOpen && (
+        <React.Suspense fallback={null}>
+          <PdfBatchOperationsModal
+            open={batchModalOpen}
+            onClose={() => setBatchModalOpen(false)}
+            selectedPdfs={selectedPdfs}
+            targetFolderId={currentView === 'all' ? currentFolderId : null}
+            onCreateVaultPdf={async (name, bytes, folderId) => {
+              await createFileFromBytes(name, 'pdf', bytes, folderId, false);
+            }}
+            onToast={pushToast}
+          />
+        </React.Suspense>
       )}
     </div>
   );
