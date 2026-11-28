@@ -458,9 +458,80 @@ export interface PdfMetadataInfo {
   creator: string;
 }
 
+export type PdfFormFieldType =
+  | 'text'
+  | 'multiline'
+  | 'checkbox'
+  | 'radio'
+  | 'dropdown'
+  | 'listbox'
+  | 'button'
+  | 'date'
+  | 'signature'
+  | 'unknown';
+
+export type PdfFormFieldFormat =
+  | 'none'
+  | 'number'
+  | 'date'
+  | 'email'
+  | 'phone'
+  | 'regex';
+
 export interface PdfFormFieldInfo {
+  id?: string;
   name: string;
-  type: 'text' | 'checkbox' | 'dropdown' | 'radio' | 'unknown';
+  type: PdfFormFieldType;
   value: string | boolean;
   options?: string[];
+  /** 0-based page index where this widget appears */
+  pageIndex?: number;
+  /** Normalized display-space 0..1 top-down bounding box on the page */
+  rect?: PdfNormalizedBox;
+  defaultValue?: string | boolean;
+  tooltip?: string;
+  required?: boolean;
+  readOnly?: boolean;
+  maxLength?: number;
+  fontFamily?: string;
+  fontSize?: number;
+  borderColor?: string;
+  fillColor?: string;
+  tabOrder?: number;
+  format?: PdfFormFieldFormat;
+  validationPattern?: string;
+  radioGroupName?: string;
+  buttonLabel?: string;
+  /** Visible signature image PNG data URL stamped inside a signature field */
+  signedImageDataUrl?: string;
+  signedDateStamp?: string;
+  signedCaption?: string;
+  /** True when newly added in Form Designer and not yet written to PDF bytes */
+  isNew?: boolean;
 }
+
+export interface PdfAutofillProfile {
+  fullName: string;
+  email: string;
+  phone: string;
+  address: string;
+  city: string;
+  country: string;
+  company: string;
+  title: string;
+}
+
+export type PdfSignatureFontStyle =
+  | 'classic-script'
+  | 'calligraphy'
+  | 'elegant-serif'
+  | 'handwritten';
+
+export interface PdfSavedSignature {
+  id: string;
+  label: string;
+  kind: 'signature' | 'initials';
+  dataUrl: string;
+  createdAt: number;
+}
+

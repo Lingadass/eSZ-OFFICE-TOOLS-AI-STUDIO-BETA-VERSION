@@ -4,6 +4,7 @@ import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {
   BookOpen,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -88,6 +89,8 @@ import {PdfOverlaysModal, type PdfOverlayTab} from './PdfOverlaysModal';
 import {PdfPageThumbnailsSidebar} from './PdfPageThumbnailsSidebar';
 import {PdfBookmarksEditor} from './PdfBookmarksEditor';
 import {PdfFindReplaceRedactModal} from './PdfFindReplaceRedactModal';
+import {PdfFormDesigner} from './PdfFormDesigner';
+import {usePdfForms} from './usePdfForms';
 import {applyTextEditsToPdfBytes, detectUrlsInPdfDocument} from './pdfTextEdit';
 import {applyImageEditsToPdfBytes} from './pdfImageEdit';
 
@@ -877,6 +880,56 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       setScrollSignal((s) => s + 1);
     },
     [numPages],
+  );
+
+  // Phase 3: Forms & Signatures state hook (keeps PdfModule.tsx lean)
+  const pdfForms = usePdfForms({
+    pdfBytes,
+    pdfDoc,
+    fileName: tab.name,
+    currentPage,
+    isEditing,
+    onApplyBytes: (next, summary) => handleApplyNewBytes(next, summary),
+    onJumpToPage: jumpToPage,
+    onOpenSignatureModal: () => {
+      if (!isEditing) onEnterEdit();
+      setFormsModal({open: true, tab: 'signature'});
+    },
+    onToast: pushToast,
+  });
+
+  useEffect(() => {
+    if (pdfForms.formDirty) {
+      markTabDirty(tab.fileId, true);
+    }
+  }, [pdfForms.formDirty, markTabDirty, tab.fileId]);
+
+  const formOverlayProps = useMemo(
+    () => ({
+      fields: pdfForms.fields,
+      highlightFields: pdfForms.highlightFields,
+      designerActive: isEditing && pdfForms.formsDesignerOpen,
+      selectedFieldId: pdfForms.selectedFieldId,
+      validationErrors: pdfForms.validationErrors,
+      onSelectField: pdfForms.setSelectedFieldId,
+      onChangeValue: pdfForms.updateFieldValue,
+      onUpdateRect: pdfForms.updateFieldRect,
+      onClickSignatureField: pdfForms.handleClickSignatureField,
+      onTabNavigate: pdfForms.handleTabNavigate,
+    }),
+    [
+      pdfForms.fields,
+      pdfForms.highlightFields,
+      isEditing,
+      pdfForms.formsDesignerOpen,
+      pdfForms.selectedFieldId,
+      pdfForms.validationErrors,
+      pdfForms.setSelectedFieldId,
+      pdfForms.updateFieldValue,
+      pdfForms.updateFieldRect,
+      pdfForms.handleClickSignatureField,
+      pdfForms.handleTabNavigate,
+    ],
   );
 
   const handleCanvasZoomChange = useCallback((nextZoom: number) => {
@@ -1840,12 +1893,48 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
           <button
             type="button"
+            data-testid="pdf-forms-toggle"
+            onClick={() => {
+              const next = !pdfForms.formsDesignerOpen;
+              pdfForms.setFormsDesignerOpen(next);
+              if (next) setCommentsOpen(false);
+            }}
+            className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-xs font-semibold transition-colors ${
+              pdfForms.formsDesignerOpen
+                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-300'
+                : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            Forms
+            {pdfForms.fields.length > 0 && (
+              <span className="rounded bg-blue-100 px-1 text-[10px] font-bold tabular-nums text-blue-700 dark:bg-blue-900/60 dark:text-blue-200">
+                {pdfForms.fields.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            data-testid="pdf-btn-sign"
             onClick={() => setFormsModal({open: true, tab: 'signature'})}
             className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
           >
             <PenTool className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
             Sign
           </button>
+
+          {pdfForms.unsignedSignatureFields.length > 0 && (
+            <button
+              type="button"
+              data-testid="pdf-toolbar-sign-here"
+              onClick={pdfForms.handleJumpToNextSignatureField}
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-amber-500 px-2 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              <PenTool className="h-3.5 w-3.5" />
+              Sign Here ({pdfForms.unsignedSignatureFields.length})
+            </button>
+          )}
 
           <button
             type="button"
@@ -2434,6 +2523,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                   }
                 : null
             }
+            formOverlay={formOverlayProps}
           />
         )}
 
@@ -2447,6 +2537,36 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
             onJumpToPage={jumpToPage}
             onClose={() => setCommentsOpen(false)}
             onToast={pushToast}
+          />
+        )}
+
+        {/* Right Side Form Designer Panel (Phase 3) */}
+        {isEditing && pdfForms.formsDesignerOpen && !presentationMode && pdfDoc && (
+          <PdfFormDesigner
+            fields={pdfForms.fields}
+            selectedField={pdfForms.selectedField}
+            highlightFields={pdfForms.highlightFields}
+            formDirty={pdfForms.formDirty}
+            savingForm={pdfForms.savingForm}
+            detectingFields={pdfForms.detectingFields}
+            unsignedSignatureCount={pdfForms.unsignedSignatureFields.length}
+            validationErrorCount={pdfForms.validationErrors.size}
+            autofillProfile={pdfForms.autofillProfile}
+            onToggleHighlight={() => pdfForms.setHighlightFields((h) => !h)}
+            onSelectField={pdfForms.setSelectedFieldId}
+            onAddField={pdfForms.addNewField}
+            onUpdateFieldProps={pdfForms.updateFieldProps}
+            onDeleteField={pdfForms.deleteField}
+            onAutoDetect={() => void pdfForms.handleAutoDetectFields()}
+            onAutoFill={pdfForms.handleAutoFill}
+            onSaveProfile={pdfForms.handleSaveAutofillProfile}
+            onJumpToPage={jumpToPage}
+            onJumpToNextSignature={pdfForms.handleJumpToNextSignatureField}
+            onExportData={pdfForms.handleExportFormData}
+            onImportData={(file) => void pdfForms.handleImportFormData(file)}
+            onClearForm={pdfForms.handleClearForm}
+            onSaveForm={(flatten) => void pdfForms.handleSaveFormToPdf(flatten)}
+            onClose={() => pdfForms.setFormsDesignerOpen(false)}
           />
         )}
         </div>
@@ -2586,15 +2706,30 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       )}
 
       {/* Forms & Signature Modal */}
-      {isEditing && pdfBytes && (
+      {pdfBytes && (
         <PdfFormsAndSignModal
           open={formsModal.open}
           initialTab={formsModal.tab}
-          onClose={() => setFormsModal((m) => ({...m, open: false}))}
+          onClose={() => {
+            setFormsModal((m) => ({...m, open: false}));
+            pdfForms.setPendingSignFieldId(null);
+          }}
           pdfBytes={pdfBytes}
           onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
           onReadySignature={handleReadySignature}
           onToast={pushToast}
+          liveFields={pdfForms.fields}
+          targetSignatureFieldId={pdfForms.pendingSignFieldId}
+          unsignedSignatureFields={pdfForms.unsignedSignatureFields}
+          onStampSignatureField={pdfForms.stampSignatureIntoField}
+          onOpenFormDesigner={() => {
+            if (!isEditing) onEnterEdit();
+            pdfForms.setFormsDesignerOpen(true);
+            setCommentsOpen(false);
+          }}
+          onAutoFillForm={pdfForms.handleAutoFill}
+          onExportFormData={pdfForms.handleExportFormData}
+          onImportFormData={(file) => void pdfForms.handleImportFormData(file)}
         />
       )}
 

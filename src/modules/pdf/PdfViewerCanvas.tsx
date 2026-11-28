@@ -26,7 +26,22 @@ import {
   selectBufferedPages,
 } from './pdfViewerUtils';
 import {PdfEditLayer} from './PdfEditLayer';
+import {PdfFormOverlayLayer} from './PdfFormOverlayLayer';
 import {useEditStore} from './useEditStore';
+import type {PdfFormFieldInfo, PdfNormalizedBox} from './pdfTypes';
+
+export interface PdfViewerFormOverlayProps {
+  fields: PdfFormFieldInfo[];
+  highlightFields: boolean;
+  designerActive: boolean;
+  selectedFieldId: string | null;
+  validationErrors: Map<string, string>;
+  onSelectField: (fieldId: string | null) => void;
+  onChangeValue: (fieldId: string, value: string | boolean) => void;
+  onUpdateRect: (fieldId: string, rect: PdfNormalizedBox) => void;
+  onClickSignatureField: (field: PdfFormFieldInfo) => void;
+  onTabNavigate: (fieldId: string, backwards: boolean) => void;
+}
 
 const DEFAULT_BASE_SIZE: PdfPageBaseSize = {width: 595, height: 842, rotate: 0};
 
@@ -60,6 +75,7 @@ interface PdfViewerCanvasProps {
   readOnly?: boolean;
   onOpenComments?: (annotationId?: string) => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  formOverlay?: PdfViewerFormOverlayProps;
 }
 
 interface RawPdfAnnotation {
@@ -520,6 +536,7 @@ interface PageSlotProps {
   readOnly?: boolean;
   onOpenComments?: (annotationId?: string) => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  formOverlay?: PdfViewerFormOverlayProps;
   registerPageElement: (pageNum: number, el: HTMLDivElement | null) => void;
 }
 
@@ -550,6 +567,7 @@ const PdfPageSlot: React.FC<PageSlotProps> = React.memo(
     readOnly = false,
     onOpenComments,
     onToast,
+    formOverlay,
     registerPageElement,
   }) => {
     const pageSheetRef = useRef<HTMLDivElement | null>(null);
@@ -731,6 +749,27 @@ const PdfPageSlot: React.FC<PageSlotProps> = React.memo(
               onToast={onToast}
             />
           )}
+
+          {/* Phase 3: Inline Interactive Form Filling & Form Designer Layer */}
+          {shouldRender && formOverlay && formOverlay.fields.length > 0 && (
+            <PdfFormOverlayLayer
+              pageIndex={pageNumber - 1}
+              cssWidth={metrics.cssWidth}
+              cssHeight={metrics.cssHeight}
+              scale={metrics.scale}
+              fields={formOverlay.fields}
+              highlightFields={formOverlay.highlightFields}
+              designerActive={formOverlay.designerActive}
+              selectedFieldId={formOverlay.selectedFieldId}
+              validationErrors={formOverlay.validationErrors}
+              handTool={handTool}
+              onSelectField={formOverlay.onSelectField}
+              onChangeValue={formOverlay.onChangeValue}
+              onUpdateRect={formOverlay.onUpdateRect}
+              onClickSignatureField={formOverlay.onClickSignatureField}
+              onTabNavigate={formOverlay.onTabNavigate}
+            />
+          )}
         </div>
 
         {/* Per-page number badge placed cleanly outside the PDF canvas sheet */}
@@ -779,6 +818,7 @@ export const PdfViewerCanvas: React.FC<PdfViewerCanvasProps> = ({
   readOnly = false,
   onOpenComments,
   onToast,
+  formOverlay,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const pageElementsRef = useRef<Map<number, HTMLDivElement>>(new Map());
@@ -1315,6 +1355,7 @@ export const PdfViewerCanvas: React.FC<PdfViewerCanvasProps> = ({
               readOnly={readOnly}
               onOpenComments={onOpenComments}
               onToast={onToast}
+              formOverlay={formOverlay}
               registerPageElement={registerPageElement}
             />
           ))}

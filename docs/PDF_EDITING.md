@@ -1,7 +1,7 @@
-# eSZ OFFICE — PDF Editing Guide (Phase 0, Phase 1 & Phase 2)
+# eSZ OFFICE — PDF Editing Guide (Phases 0–3)
 
 ## Overview
-eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–2 deliver a standard-compliant PDF annotation suite and direct PDF content-editing toolkit on top of the virtualized PDF viewer while preserving all STEP 1a/1b performance guarantees (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
+eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–3 deliver a standard-compliant PDF annotation suite, direct PDF content-editing toolkit, interactive AcroForm filling & Form Designer, and upgraded visible Signatures suite on top of the virtualized PDF viewer while preserving all STEP 1a/1b performance guarantees (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
 
 ## Implemented Capabilities
 
@@ -47,6 +47,31 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–2 de
    - **Whiteout** (Draw flyout) paints an opaque background-sampled patch into page content streams.
    - **Find & Replace** scans text blocks across all pages with per-match context preview and selective replacement.
 
+### Phase 3 — Forms & Signatures
+1. **Inline Form Filling Directly on the Page (`PdfFormOverlayLayer.tsx`)**:
+   - Click directly inside interactive AcroForm fields on any PDF page to type, toggle, or select (`text`, `multiline`, `checkbox`, `radio`, `dropdown`, `listbox`, `date`, `button`, and `signature` fields).
+   - Full **`Tab` / `Shift+Tab`** keyboard navigation across fields (including automatically jumping across pages).
+   - **Field Highlighting Toggle**: Highlights all fillable fields cleanly with a blue tint so fields are immediately discoverable.
+   - **Required-Field Markers & Live Validation**: Displays required indicators (`*` + red border) and validates `required`, `maxLength`, `number`, `date`, `email`, `phone`, and custom `regex` rules.
+   - **Auto-Fill from Saved Profile**: Save your local profile (Full Name, Email, Phone, Address, City, Country, Company, Job Title) in IndexedDB (`db.settings`, never `localStorage`) and fill matching fields in one click.
+2. **Form Designer (`PdfFormDesigner.tsx` & `pdfForms.ts`)**:
+   - Open the docked **Forms** side panel in Edit mode to add real ISO 32000 AcroForm fields onto any page: **Text**, **Multiline**, **Checkbox**, **Radio Group**, **Dropdown**, **List Box**, **Date**, **Signature** (`/FT /Sig`), and **Button**.
+   - Drag fields directly on the page to reposition and use the corner handle to resize (rotation-aware for `0°/90°/180°/270°` pages).
+   - **Properties Inspector**: Edit `name`, `defaultValue`, `tooltip` (`/TU`), `required`, `readOnly`, `maxLength`, `fontSize`, `borderColor`, `fillColor`, `tabOrder`, `format`/`validationPattern`, `options`, `radioGroupName`, and `buttonLabel`.
+   - **Auto-Detect Fields**: Scans flat/non-interactive PDF forms for underline blanks (`____`), colon-ended field labels (`Name:`, `Email:`, `Date:`, `Signature:`), and checkbox brackets (`[ ]`, `☐`) to generate editable interactive fields automatically.
+3. **Signatures & Initials Suite (`PdfFormsAndSignModal.tsx` & `pdfSignatureUtils.ts`)**:
+   - **Draw**: Smooth pointer canvas with pen thickness, ink colors, and transparent PNG output.
+   - **Type**: 4 distinct offline signature styles (*Classic Script*, *Calligraphy*, *Formal Serif*, *Handwritten*) rendered locally to transparent PNG without external font CDNs.
+   - **Upload**: Upload a signature photo/PNG with automatic paper/white background removal and cleanup threshold slider.
+   - **Camera Capture**: Capture a handwritten signature on paper via your device camera (`getUserMedia`) with automatic on-device background removal.
+   - **Saved Signatures & Initials Library**: Save multiple signatures and initials locally in IndexedDB (never `localStorage`) for one-click reuse across documents.
+   - **Guided "Sign Here" Flow**: Highlights unsigned signature fields directly on the page and in the toolbar; clicking **Sign Here** jumps straight to the next unsigned field and stamps your signature inside it.
+   - **Date + Text Companion Stamps**: Optionally attach today's date (`YYYY-MM-DD`) and/or a custom signer caption alongside any placed or field-stamped signature.
+4. **Form Data Import / Export & Lifecycle**:
+   - **Export** current form data locally in **JSON**, **CSV**, **XFDF** (XML), and **FDF** (`%FDF-1.2`) formats.
+   - **Import** form data from **JSON**, **CSV**, **XFDF**, or **FDF** files into matching fields.
+   - **Clear Form** (with inline confirmation) and **Flatten Form** (permanently bakes filled values into static page content via `form.flatten()` with inline confirmation).
+
 ## Edit Mode Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -61,6 +86,7 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–2 de
 | `R` | Rectangle tool |
 | `O` | Ellipse tool |
 | `L` | Line tool |
+| `Tab` / `Shift+Tab` | Move to next / previous interactive form field across pages |
 | `Delete` / `Backspace` | Delete selected annotations |
 | `Ctrl/Cmd+C` / `X` / `V` / `D` | Copy / Cut / Paste / Duplicate selected annotations (or paste OS image) |
 | `Ctrl/Cmd+A` | Select all annotations on current page |
@@ -72,7 +98,8 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–2 de
 | `Esc` | Cancel Format Painter / Deselect / Return to Select tool |
 
 ## Known Limitations (Honest Beta / Best-Effort Disclosure)
+- **Cryptographic PDF Signing (PKCS#7 / `.p12` / `.pfx`)**: eSZ OFFICE currently creates **visible signatures** (embedded PNG signature graphics + optional date/caption stamp and real ISO 32000 `/FT /Sig` AcroForm widget fields) 100% locally. Full cryptographic PKCS#7/CMS detached digital signing with X.509 `.p12`/`.pfx` certificates and `/ByteRange` digest embedding requires heavy ASN.1/DER/PKCS#12 libraries and is **not yet included** in this offline build. The Signature Suite clearly discloses this in the UI.
 - **In-place text editing & Find/Replace**: Complex PDFs with heavy multi-column kerning, rotated/curved text paths, gradient/photo backgrounds behind text, or non-Latin scripts outside the bundled open-source font glyph sets may show minor metric reflow or background patch seams. Use **Revert** or `Ctrl+Z` at any time.
 - **Image replacement / extraction**: Existing image extraction captures the rendered visual region at current display resolution; replacing or moving covers the original region using the sampled page background color.
-- **Password-protected PDFs**: Encrypted PDFs must be unlocked/decrypted via **Protect** before writing modified content streams, bookmarks, or annotation dictionaries.
-- **Zero new dependencies**: Phases 0–2 added zero npm packages; everything runs offline on existing `pdf-lib`, `pdfjs-dist`, `zustand`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).
+- **Password-protected PDFs**: Encrypted PDFs must be unlocked/decrypted via **Protect** before writing modified content streams, bookmarks, AcroForms, or annotation dictionaries.
+- **Zero new dependencies**: Phases 0–3 added zero npm packages; everything runs offline on existing `pdf-lib`, `pdfjs-dist`, `zustand`, `lucide-react`, and bundled open-source fonts (`Liberation`, `Carlito`, `Caladea`).
