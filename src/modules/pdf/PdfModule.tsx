@@ -26,6 +26,7 @@ import {
   Presentation,
   Printer,
   Redo2,
+  Replace,
   RotateCw,
   Save,
   ScanText,
@@ -84,6 +85,11 @@ import {PdfOrganizeModal} from './PdfOrganizeModal';
 import {PdfFormsAndSignModal} from './PdfFormsAndSignModal';
 import {PdfSecurityAndConvertModal} from './PdfSecurityAndConvertModal';
 import {PdfOverlaysModal, type PdfOverlayTab} from './PdfOverlaysModal';
+import {PdfPageThumbnailsSidebar} from './PdfPageThumbnailsSidebar';
+import {PdfBookmarksEditor} from './PdfBookmarksEditor';
+import {PdfFindReplaceRedactModal} from './PdfFindReplaceRedactModal';
+import {applyTextEditsToPdfBytes, detectUrlsInPdfDocument} from './pdfTextEdit';
+import {applyImageEditsToPdfBytes} from './pdfImageEdit';
 
 export interface OfficeModuleProps {
   tab: WorkspaceTab;
@@ -109,229 +115,7 @@ interface PdfSnapshot {
 }
 
 const OUTLINE_INDENT_CLASSES = ['pl-2.5', 'pl-5', 'pl-7', 'pl-9', 'pl-11', 'pl-12', 'pl-14'] as const;
-const MAX_THUMBNAIL_CACHE = 36;
-const THUMB_MAX_WIDTH = 120;
-const THUMB_MAX_HEIGHT = 152;
 const DEFAULT_THUMB_BASE: PdfPageBaseSize = {width: 595, height: 842, rotate: 0};
-
-/**
- * Virtualized thumbnail sidebar that renders ONLY visible thumbnails sequentially
- * through a single detached offscreen canvas into an LRU cache of JPEG data URLs.
- * Keeps DOM <canvas> count at 0 for the sidebar so live canvases stay strictly <= 7.
- */
-const VirtualizedSidebarThumbnails: React.FC<{
-  pdfDoc: PDFDocumentProxy;
-  numPages: number;
-  pageBaseSizes: PdfPageBaseSize[];
-  currentPage: number;
-  viewRotation: number;
-  enabled: boolean;
-  scrollRootRef: React.RefObject<HTMLDivElement | null>;
-  onSelectPage: (page: number) => void;
-}> = React.memo(
-  ({
-    pdfDoc,
-    numPages,
-    pageBaseSizes,
-    currentPage,
-    viewRotation,
-    enabled,
-    scrollRootRef,
-    onSelectPage,
-  }) => {
-    const [thumbUrls, setThumbUrls] = useState<Record<number, string>>({});
-    const [visiblePages, setVisiblePages] = useState<number[]>([]);
-    const cacheRef = useRef<Map<number, string>>(new Map());
-    const itemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
-    const observerRef = useRef<IntersectionObserver | null>(null);
-    const visibleSetRef = useRef<Set<number>>(new Set());
-
-    // Reset cache when document or rotation changes
-    useEffect(() => {
-      cacheRef.current.clear();
-      setThumbUrls({});
-    }, [pdfDoc, viewRotation]);
-
-    // Observe only thumbnail cards intersecting the sidebar viewport (+200px margin)
-    useEffect(() => {
-      const root = scrollRootRef.current;
-      visibleSetRef.current.clear();
-      if (!root || typeof IntersectionObserver === 'undefined') {
-        const initial = Array.from({length: Math.min(numPages, 8)}, (_, i) => i + 1);
-        setVisiblePages(initial);
-        return;
-      }
-
-      const observer = new IntersectionObserver(
-        (entries) => {
-          let changed = false;
-          for (const entry of entries) {
-            const attr = (entry.target as HTMLElement).dataset.thumbPage;
-            const p = attr ? Number.parseInt(attr, 10) : NaN;
-            if (!Number.isFinite(p)) continue;
-            if (entry.isIntersecting) {
-              if (!visibleSetRef.current.has(p)) {
-                visibleSetRef.current.add(p);
-                changed = true;
-              }
-            } else if (visibleSetRef.current.delete(p)) {
-              changed = true;
-            }
-          }
-          if (changed) {
-            setVisiblePages(Array.from(visibleSetRef.current).sort((a, b) => a - b));
-          }
-        },
-        {root, rootMargin: '200px 0px 200px 0px', threshold: 0.01},
-      );
-
-      observerRef.current = observer;
-      itemRefs.current.forEach((el) => observer.observe(el));
-
-      return () => {
-        observer.disconnect();
-        observerRef.current = null;
-      };
-    }, [numPages, scrollRootRef]);
-
-    const registerThumbRef = useCallback((pageNum: number, el: HTMLButtonElement | null) => {
-      const prev = itemRefs.current.get(pageNum);
-      if (prev && prev !== el && observerRef.current) {
-        observerRef.current.unobserve(prev);
-      }
-      if (el) {
-        itemRefs.current.set(pageNum, el);
-        observerRef.current?.observe(el);
-      } else {
-        itemRefs.current.delete(pageNum);
-        visibleSetRef.current.delete(pageNum);
-      }
-    }, []);
-
-    // Render missing visible thumbnails one-at-a-time on a single detached offscreen canvas
-    useEffect(() => {
-      if (!enabled || visiblePages.length === 0) return;
-      const missing = visiblePages.filter((p) => !cacheRef.current.has(p));
-      if (missing.length === 0) return;
-
-      let cancelled = false;
-      let activeTask: {cancel: () => void} | null = null;
-      const offscreen = document.createElement('canvas');
-
-      const runQueue = async () => {
-        for (const p of missing) {
-          if (cancelled) break;
-          if (cacheRef.current.has(p)) continue;
-          try {
-            const page = await pdfDoc.getPage(p);
-            if (cancelled) break;
-            const effectiveRot = normalizeRotation((page.rotate || 0) + viewRotation);
-            const unscaled = page.getViewport({scale: 1, rotation: effectiveRot});
-            const scale = Math.min(
-              THUMB_MAX_WIDTH / Math.max(1, unscaled.width),
-              THUMB_MAX_HEIGHT / Math.max(1, unscaled.height),
-            );
-            const viewport = page.getViewport({scale, rotation: effectiveRot});
-            offscreen.width = Math.max(1, Math.floor(viewport.width));
-            offscreen.height = Math.max(1, Math.floor(viewport.height));
-            const ctx = offscreen.getContext('2d');
-            if (!ctx) continue;
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, offscreen.width, offscreen.height);
-
-            const task = page.render({canvasContext: ctx, viewport, canvas: offscreen});
-            activeTask = task;
-            await task.promise;
-            activeTask = null;
-            if (cancelled) break;
-
-            const dataUrl = offscreen.toDataURL('image/jpeg', 0.72);
-            offscreen.width = 0;
-            offscreen.height = 0;
-
-            cacheRef.current.set(p, dataUrl);
-            while (cacheRef.current.size > MAX_THUMBNAIL_CACHE) {
-              const oldestKey = cacheRef.current.keys().next().value;
-              if (oldestKey === undefined) break;
-              cacheRef.current.delete(oldestKey);
-            }
-            setThumbUrls(Object.fromEntries(cacheRef.current));
-          } catch {
-            // Ignore aborted thumbnail render
-          }
-        }
-      };
-
-      const timer = window.setTimeout(() => {
-        void runQueue();
-      }, 40);
-
-      return () => {
-        cancelled = true;
-        window.clearTimeout(timer);
-        if (activeTask) {
-          try {
-            activeTask.cancel();
-          } catch {
-            // ignore
-          }
-        }
-        offscreen.width = 0;
-        offscreen.height = 0;
-      };
-    }, [enabled, pdfDoc, viewRotation, visiblePages]);
-
-    return (
-      <div className="space-y-2.5" data-testid="pdf-sidebar-thumbnails">
-        {Array.from({length: numPages}, (_, i) => i + 1).map((p) => {
-          const base = pageBaseSizes[p - 1] ?? pageBaseSizes[0] ?? DEFAULT_THUMB_BASE;
-          const rot = normalizeRotation(base.rotate + viewRotation);
-          const rotW = rot % 180 === 0 ? base.width : base.height;
-          const rotH = rot % 180 === 0 ? base.height : base.width;
-          const scale = Math.min(THUMB_MAX_WIDTH / rotW, THUMB_MAX_HEIGHT / rotH);
-          const boxW = Math.max(24, Math.floor(rotW * scale));
-          const boxH = Math.max(24, Math.floor(rotH * scale));
-          const thumbSrc = thumbUrls[p];
-
-          return (
-            <button
-              key={p}
-              ref={(el) => registerThumbRef(p, el)}
-              data-thumb-page={p}
-              type="button"
-              onClick={() => onSelectPage(p)}
-              className={`flex w-full flex-col items-center rounded-xl border p-2 transition-colors ${
-                currentPage === p
-                  ? 'border-blue-600 bg-blue-50 dark:border-blue-500 dark:bg-blue-950/40'
-                  : 'border-slate-200 bg-white hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800'
-              }`}
-            >
-              <div
-                style={{width: `${boxW}px`, height: `${boxH}px`}}
-                className="flex items-center justify-center overflow-hidden rounded border border-slate-200 bg-white dark:border-slate-700"
-              >
-                {thumbSrc ? (
-                  <img
-                    src={thumbSrc}
-                    alt={`Page ${p} thumbnail`}
-                    className="h-full w-full object-contain"
-                    draggable={false}
-                  />
-                ) : (
-                  <span className="text-[10px] font-medium tabular-nums text-slate-300">{p}</span>
-                )}
-              </div>
-              <span className="mt-1.5 text-[11px] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
-                Page {p}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    );
-  },
-);
-VirtualizedSidebarThumbnails.displayName = 'VirtualizedSidebarThumbnails';
 
 const PdfModule: React.FC<OfficeModuleProps> = ({
   tab,
@@ -477,6 +261,11 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     open: boolean;
     tab: 'security' | 'convert' | 'ocr';
   }>({open: false, tab: 'security'});
+  const [findReplaceModal, setFindReplaceModal] = useState<{
+    open: boolean;
+    tab: 'replace' | 'redact';
+  }>({open: false, tab: 'replace'});
+  const [committingContentEdits, setCommittingContentEdits] = useState(false);
 
   // Refs for latest state inside autosave handler
   const latestStateRef = useRef({
@@ -756,11 +545,19 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       const storeState = useEditStore.getState();
       const docEdit = storeState.docs[tab.fileId];
       const currentAnns = docEdit?.history.present.annotations ?? [];
+      const currentTextEdits = docEdit?.history.present.textEdits ?? [];
+      const currentImageEdits = docEdit?.history.present.imageEdits ?? [];
       const overlaysActive =
         state.watermark.enabled || state.headerFooter.enabled || state.pageNumbers.enabled;
-      const bakeableAnns = currentAnns.filter((a) => a.tool !== 'redact');
+      const contentAnns = currentAnns.filter((a) => a.tool === 'add-text' || a.tool === 'whiteout');
+      const hasContentEdits =
+        currentTextEdits.length > 0 || currentImageEdits.length > 0 || contentAnns.length > 0;
+      const bakeableAnns = currentAnns.filter(
+        (a) => a.tool !== 'redact' && a.tool !== 'add-text' && a.tool !== 'whiteout',
+      );
       const remainingRedacts = currentAnns.filter((a) => a.tool === 'redact');
-      const needsRewrite = Boolean(docEdit?.dirty) || overlaysActive || saveMode === 'flattened';
+      const needsRewrite =
+        Boolean(docEdit?.dirty) || overlaysActive || hasContentEdits || saveMode === 'flattened';
 
       let outputBytes = state.pdfBytes;
       if (needsRewrite) {
@@ -770,14 +567,38 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               pushToast('Remove password protection first to save annotations into this PDF.', 'warning');
             }
           } else {
-            outputBytes = await savePdfHybrid(state.pdfBytes, bakeableAnns, {
+            let workingBytes = state.pdfBytes;
+            if (currentTextEdits.length > 0 || contentAnns.length > 0) {
+              workingBytes = await applyTextEditsToPdfBytes(
+                workingBytes,
+                currentTextEdits,
+                contentAnns,
+              );
+            }
+            if (currentImageEdits.length > 0) {
+              workingBytes = await applyImageEditsToPdfBytes(workingBytes, currentImageEdits);
+            }
+            outputBytes = await savePdfHybrid(workingBytes, bakeableAnns, {
               mode: saveMode,
               watermark: state.watermark,
               headerFooter: state.headerFooter,
               pageNumbers: state.pageNumbers,
             });
             setPdfBytes(outputBytes);
-            if (saveMode === 'flattened') {
+            if (hasContentEdits) {
+              storeState.clearTextEdits(tab.fileId);
+              storeState.clearImageEdits(tab.fileId);
+              if (contentAnns.length > 0) {
+                const kept = currentAnns.filter(
+                  (a) => a.tool !== 'add-text' && a.tool !== 'whiteout',
+                );
+                storeState.replaceAnnotations(
+                  tab.fileId,
+                  saveMode === 'flattened' ? remainingRedacts : kept,
+                  false,
+                );
+              }
+            } else if (saveMode === 'flattened') {
               storeState.replaceAnnotations(tab.fileId, remainingRedacts, false);
             }
             storeState.markClean(tab.fileId);
@@ -908,6 +729,110 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     },
     [pushSnapshot, pushToast, mode],
   );
+
+  // Phase 2: Auto-detect URLs & emails across document ("Make links clickable")
+  const handleAutoDetectLinks = useCallback(async () => {
+    if (!pdfDoc || mode !== 'edit') return;
+    try {
+      const detected = await detectUrlsInPdfDocument(pdfDoc);
+      if (detected.length === 0) {
+        pushToast('No plain-text URLs or email addresses were detected in this PDF.', 'info');
+        return;
+      }
+      const store = useEditStore.getState();
+      const existing = store.docs[tab.fileId]?.history.present.annotations ?? [];
+      const toAdd = detected
+        .filter((d) => {
+          return !existing.some(
+            (a) =>
+              a.tool === 'link' &&
+              a.pageIndex === d.pageIndex &&
+              a.linkTarget?.type === 'url' &&
+              a.linkTarget.value === d.url &&
+              Math.abs(a.x - d.bbox.x) < 0.04 &&
+              Math.abs(a.y - d.bbox.y) < 0.04,
+          );
+        })
+        .map((d) => ({
+          pageIndex: d.pageIndex,
+          tool: 'link' as const,
+          x: d.bbox.x,
+          y: d.bbox.y,
+          width: d.bbox.width,
+          height: d.bbox.height,
+          color: '#2563EB',
+          opacity: 0.9,
+          strokeWidth: 1,
+          linkTarget: {type: 'url' as const, value: d.url},
+          text: d.label,
+        }));
+      if (toAdd.length === 0) {
+        pushToast('All detected URLs and emails already have clickable links.', 'info');
+        return;
+      }
+      store.addAnnotations(tab.fileId, toAdd);
+      pushToast(
+        `Created ${toAdd.length} clickable link${toAdd.length > 1 ? 's' : ''} from detected URLs/emails`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to scan document for links.',
+        'error',
+      );
+    }
+  }, [pdfDoc, mode, tab.fileId, pushToast]);
+
+  // Phase 2: Commit pending content edits (in-place text edits, add-text, whiteout, image edits) into PDF bytes
+  const handleCommitContentEdits = useCallback(async () => {
+    if (mode !== 'edit' || !pdfBytes || committingContentEdits) return;
+    if (activePassword) {
+      pushToast('Remove password protection first to apply content edits.', 'warning');
+      return;
+    }
+    const store = useEditStore.getState();
+    const docEdit = store.docs[tab.fileId];
+    const currentAnns = docEdit?.history.present.annotations ?? [];
+    const currentTextEdits = docEdit?.history.present.textEdits ?? [];
+    const currentImageEdits = docEdit?.history.present.imageEdits ?? [];
+    const contentAnns = currentAnns.filter((a) => a.tool === 'add-text' || a.tool === 'whiteout');
+    const totalCount = currentTextEdits.length + currentImageEdits.length + contentAnns.length;
+    if (totalCount === 0) return;
+
+    setCommittingContentEdits(true);
+    try {
+      pushSnapshot();
+      let nextBytes = pdfBytes;
+      if (currentTextEdits.length > 0 || contentAnns.length > 0) {
+        nextBytes = await applyTextEditsToPdfBytes(nextBytes, currentTextEdits, contentAnns);
+      }
+      if (currentImageEdits.length > 0) {
+        nextBytes = await applyImageEditsToPdfBytes(nextBytes, currentImageEdits);
+      }
+      store.clearTextEdits(tab.fileId);
+      store.clearImageEdits(tab.fileId);
+      if (contentAnns.length > 0) {
+        store.replaceAnnotations(
+          tab.fileId,
+          currentAnns.filter((a) => a.tool !== 'add-text' && a.tool !== 'whiteout'),
+          false,
+        );
+      }
+      setPdfBytes(nextBytes);
+      markTabDirty(tab.fileId, true);
+      pushToast(
+        `Applied ${totalCount} content edit${totalCount > 1 ? 's' : ''} into PDF page streams`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Failed to commit content edits.',
+        'error',
+      );
+    } finally {
+      setCommittingContentEdits(false);
+    }
+  }, [mode, pdfBytes, committingContentEdits, activePassword, tab.fileId, pushSnapshot, markTabDirty, pushToast]);
 
   const handleUndo = useCallback(() => {
     if (mode !== 'edit') return;
@@ -1133,6 +1058,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
       // Single-key tool shortcuts
       const toolKeyMap: Record<string, Parameters<typeof store.setActiveTool>[1]> = {
         v: 'select',
+        e: 'edit-text',
         t: 'text',
         p: 'freehand',
         r: 'rect',
@@ -1946,6 +1872,17 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
           <button
             type="button"
+            data-testid="pdf-btn-find-replace"
+            onClick={() => setFindReplaceModal({open: true, tab: 'replace'})}
+            title="Find & Replace Text / Search & Redact (PII Presets)"
+            className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <Replace className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
+            <span className="hidden lg:inline">Replace</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSecurityModal({open: true, tab: 'ocr'})}
             className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
           >
@@ -2010,7 +1947,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           {pendingRedactions.length > 0 && (
             <button
               type="button"
-              onClick={() => setSecurityModal({open: true, tab: 'security'})}
+              onClick={() => setFindReplaceModal({open: true, tab: 'redact'})}
               className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-rose-700 px-2.5 text-xs font-semibold text-white hover:bg-rose-800"
             >
               Commit {pendingRedactions.length} Redaction{pendingRedactions.length > 1 ? 's' : ''}
@@ -2138,8 +2075,15 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         </div>
       </div>
 
-      {/* Contextual Floating Property Bar (Phase 0/1) */}
-      <PdfPropertyBar fileId={tab.fileId} pageCount={numPages || 1} onToast={pushToast} />
+      {/* Contextual Floating Property Bar (Phase 0/1/2) */}
+      <PdfPropertyBar
+        fileId={tab.fileId}
+        pageCount={numPages || 1}
+        onAutoDetectLinks={() => void handleAutoDetectLinks()}
+        onCommitContentEdits={() => void handleCommitContentEdits()}
+        isCommittingContent={committingContentEdits}
+        onToast={pushToast}
+      />
         </>
       )}
 
@@ -2255,6 +2199,10 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
                 if (next) useEditStore.getState().setActiveTool(tab.fileId, 'select');
               }}
               onOpenSignaturePad={() => setFormsModal({open: true, tab: 'signature'})}
+              onAutoDetectLinks={() => void handleAutoDetectLinks()}
+              onOpenFindReplaceRedact={(initialTab) =>
+                setFindReplaceModal({open: true, tab: initialTab ?? 'replace'})
+              }
               onToast={pushToast}
             />
           </div>
@@ -2298,15 +2246,34 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
 
             <div ref={sidebarScrollRef} className="flex-1 overflow-y-auto p-2.5">
               {sidebarTab === 'thumbnails' ? (
-                <VirtualizedSidebarThumbnails
+                <PdfPageThumbnailsSidebar
                   pdfDoc={pdfDoc}
+                  pdfBytes={pdfBytes}
+                  fileName={tab.name}
                   numPages={numPages}
                   pageBaseSizes={pageBaseSizes}
                   currentPage={currentPage}
                   viewRotation={viewRotation}
                   enabled={firstPageRendered}
+                  isEditing={isEditing}
                   scrollRootRef={sidebarScrollRef}
                   onSelectPage={jumpToPage}
+                  onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
+                  onCreateNewPdf={async (name, bytes) => {
+                    await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
+                  }}
+                  onToast={pushToast}
+                />
+              ) : isEditing && pdfBytes && pdfDoc ? (
+                <PdfBookmarksEditor
+                  pdfBytes={pdfBytes}
+                  pdfDoc={pdfDoc}
+                  outline={outline}
+                  currentPage={currentPage}
+                  numPages={numPages}
+                  onJumpToPage={jumpToPage}
+                  onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
+                  onToast={pushToast}
                 />
               ) : outline.length === 0 ? (
                 <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -2591,11 +2558,29 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           fileName={tab.name}
           pdfBytes={pdfBytes}
           pdfDoc={pdfDoc}
+          initialPage={currentPage}
           vaultPdfFiles={vaultPdfFiles}
           onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
           onCreateNewPdf={async (name, bytes) => {
             await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
           }}
+          onToast={pushToast}
+        />
+      )}
+
+      {/* Phase 2: Find & Replace Text / Search & Redact Modal */}
+      {isEditing && pdfBytes && (
+        <PdfFindReplaceRedactModal
+          open={findReplaceModal.open}
+          initialTab={findReplaceModal.tab}
+          fileId={tab.fileId}
+          pdfBytes={pdfBytes}
+          pdfDoc={pdfDoc}
+          activePassword={activePassword}
+          pendingRedactions={pendingRedactions}
+          onClose={() => setFindReplaceModal((m) => ({...m, open: false}))}
+          onJumpToPage={jumpToPage}
+          onApplyBytes={(next, summary) => handleApplyNewBytes(next, summary)}
           onToast={pushToast}
         />
       )}

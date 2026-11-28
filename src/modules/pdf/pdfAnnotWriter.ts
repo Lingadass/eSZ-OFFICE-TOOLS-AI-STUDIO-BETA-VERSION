@@ -508,6 +508,10 @@ export async function writePdfAnnotationsToBytes(
     }
 
     for (const ann of pageAnns) {
+      // Phase 2 page-content tools (add-text, whiteout) commit directly to page content streams
+      if (ann.tool === 'add-text' || ann.tool === 'whiteout') {
+        continue;
+      }
       const subtype = mapToolToPdfSubtype(ann.tool);
       const annotDict = PDFDict.withContext(doc.context);
       annotDict.set(PDFName.of('Type'), PDFName.of('Annot'));

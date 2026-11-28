@@ -4,6 +4,7 @@ import {
   Circle,
   Cloud,
   Eraser,
+  FilePenLine,
   Hand,
   Highlighter,
   Image as ImageIcon,
@@ -16,8 +17,12 @@ import {
   PenTool,
   Pentagon,
   Plus,
+  Replace,
   Ruler,
+  Scan,
+  Search,
   ShieldAlert,
+  Sparkles,
   Spline,
   Square,
   SquareRoundCorner,
@@ -37,10 +42,22 @@ export interface PdfToolRailProps {
   handTool: boolean;
   onToggleHandTool: (active: boolean) => void;
   onOpenSignaturePad: () => void;
+  onAutoDetectLinks?: () => void;
+  onOpenFindReplaceRedact?: (tab?: 'replace' | 'redact') => void;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
-type FlyoutGroup = 'markup' | 'draw' | 'shapes' | 'text' | 'stamps' | 'measure' | null;
+type FlyoutGroup =
+  | 'markup'
+  | 'draw'
+  | 'shapes'
+  | 'text'
+  | 'stamps'
+  | 'images'
+  | 'links'
+  | 'measure'
+  | 'redact'
+  | null;
 
 const MARKUP_TOOLS: Array<{id: PdfAnnotationTool; label: string; shortcut?: string; icon: React.ReactNode}> = [
   {id: 'highlight', label: 'Highlight', shortcut: 'M', icon: <Highlighter className="h-4 w-4" />},
@@ -53,6 +70,7 @@ const DRAW_TOOLS: Array<{id: PdfAnnotationTool; label: string; shortcut?: string
   {id: 'freehand', label: 'Pen', shortcut: 'P', icon: <PenTool className="h-4 w-4" />},
   {id: 'highlighter-pen', label: 'Highlighter Pen', icon: <Highlighter className="h-4 w-4" />},
   {id: 'eraser', label: 'Stroke Eraser', icon: <Eraser className="h-4 w-4" />},
+  {id: 'whiteout', label: 'Whiteout Rectangle', icon: <Square className="h-4 w-4" />},
 ];
 
 const SHAPE_TOOLS: Array<{id: PdfAnnotationTool; label: string; shortcut?: string; icon: React.ReactNode}> = [
@@ -67,7 +85,8 @@ const SHAPE_TOOLS: Array<{id: PdfAnnotationTool; label: string; shortcut?: strin
 ];
 
 const TEXT_TOOLS: Array<{id: PdfAnnotationTool; label: string; shortcut?: string; icon: React.ReactNode}> = [
-  {id: 'text', label: 'Text Box', shortcut: 'T', icon: <Type className="h-4 w-4" />},
+  {id: 'text', label: 'Text Box (Annot)', shortcut: 'T', icon: <Type className="h-4 w-4" />},
+  {id: 'add-text', label: 'Add Page Text', icon: <FilePenLine className="h-4 w-4" />},
   {id: 'callout', label: 'Callout Note', icon: <MessageSquareQuote className="h-4 w-4" />},
 ];
 
@@ -81,6 +100,8 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
   handTool,
   onToggleHandTool,
   onOpenSignaturePad,
+  onAutoDetectLinks,
+  onOpenFindReplaceRedact,
   onToast,
 }) => {
   const docState = useEditStore((s) => s.docs[fileId]);
@@ -187,6 +208,122 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
 
   const renderFlyout = () => {
     if (!openFlyout) return null;
+
+    if (openFlyout === 'images') {
+      return (
+        <div
+          data-pdf-tool-flyout="images"
+          className="absolute bottom-14 left-2 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl md:bottom-auto md:left-13 md:top-48 dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setOpenFlyout(null);
+              imageInputRef.current?.click();
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <ImageIcon className="h-4 w-4" />
+            Insert New Image...
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTool('edit-image')}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              !handTool && activeTool === 'edit-image'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Scan className="h-4 w-4" />
+            Edit Existing PDF Images
+          </button>
+        </div>
+      );
+    }
+
+    if (openFlyout === 'links') {
+      return (
+        <div
+          data-pdf-tool-flyout="links"
+          className="absolute bottom-14 left-2 z-40 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl md:bottom-auto md:left-13 md:top-60 dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            onClick={() => selectTool('link')}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              !handTool && activeTool === 'link'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Link2 className="h-4 w-4" />
+            Draw Link Box (URL / Page)
+          </button>
+          {onAutoDetectLinks && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenFlyout(null);
+                onAutoDetectLinks();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/40"
+            >
+              <Sparkles className="h-4 w-4" />
+              Make Links Clickable (Auto)
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (openFlyout === 'redact') {
+      return (
+        <div
+          data-pdf-tool-flyout="redact"
+          className="absolute bottom-14 left-2 z-40 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl md:bottom-auto md:bottom-2 md:left-13 dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            onClick={() => selectTool('redact')}
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              !handTool && activeTool === 'redact'
+                ? 'bg-rose-600 text-white'
+                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <ShieldAlert className="h-4 w-4" />
+            Mark Redaction Box
+          </button>
+          {onOpenFindReplaceRedact && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenFlyout(null);
+                  onOpenFindReplaceRedact('redact');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40"
+              >
+                <Search className="h-4 w-4" />
+                Search &amp; Redact (PII Presets)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenFlyout(null);
+                  onOpenFindReplaceRedact('replace');
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                <Replace className="h-4 w-4" />
+                Find &amp; Replace Text (Beta)
+              </button>
+            </>
+          )}
+        </div>
+      );
+    }
 
     if (openFlyout === 'stamps') {
       return (
@@ -315,7 +452,7 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
     return (
       <div
         data-pdf-tool-flyout={openFlyout}
-        className="absolute bottom-14 left-2 z-40 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl md:bottom-auto md:left-13 md:top-12 dark:border-slate-700 dark:bg-slate-900"
+        className="absolute bottom-14 left-2 z-40 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl md:bottom-auto md:left-13 md:top-12 dark:border-slate-700 dark:bg-slate-900"
       >
         {list.map((item) => (
           <button
@@ -369,6 +506,18 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <Hand className="h-4 w-4" />
       </button>
 
+      {/* Phase 2: Edit Existing PDF Text (Beta) */}
+      <button
+        type="button"
+        data-pdf-tool="edit-text"
+        title="Edit Existing Text in Place — Beta (E)"
+        onClick={() => selectTool('edit-text')}
+        className={railBtnClass(!handTool && activeTool === 'edit-text')}
+      >
+        <FilePenLine className="h-4 w-4" />
+        <span className="absolute right-0.5 top-0.5 text-[8px] font-bold leading-none opacity-80">β</span>
+      </button>
+
       <span className="mx-0.5 h-5 w-px bg-slate-200 md:my-0.5 md:h-px md:w-6 dark:bg-slate-700" />
 
       {/* Markup Group */}
@@ -392,10 +541,10 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <MessageSquare className="h-4 w-4" />
       </button>
 
-      {/* Text Box & Callout */}
+      {/* Text Box, Add Page Text & Callout */}
       <button
         type="button"
-        title="Text Box (T) & Callout"
+        title="Text Box (T), Add Page Text & Callout"
         onClick={() => setOpenFlyout(openFlyout === 'text' ? null : 'text')}
         className={railBtnClass(isGroupActive(TEXT_TOOLS))}
       >
@@ -403,10 +552,10 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
-      {/* Freehand Draw & Eraser */}
+      {/* Freehand Draw, Eraser & Whiteout */}
       <button
         type="button"
-        title="Freehand Pen (P), Highlighter Pen & Eraser"
+        title="Freehand Pen (P), Highlighter Pen, Eraser & Whiteout"
         onClick={() => setOpenFlyout(openFlyout === 'draw' ? null : 'draw')}
         className={railBtnClass(isGroupActive(DRAW_TOOLS))}
       >
@@ -438,17 +587,15 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
-      {/* Image */}
+      {/* Images (Insert New / Edit Existing PDF Images) */}
       <button
         type="button"
-        title="Insert Image (or Ctrl+V / Drag & Drop)"
-        onClick={() => {
-          setOpenFlyout(null);
-          imageInputRef.current?.click();
-        }}
-        className={railBtnClass(!handTool && activeTool === 'image')}
+        title="Insert Image or Edit Existing PDF Images"
+        onClick={() => setOpenFlyout(openFlyout === 'images' ? null : 'images')}
+        className={railBtnClass(!handTool && (activeTool === 'image' || activeTool === 'edit-image'))}
       >
         <ImageIcon className="h-4 w-4" />
+        <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
       {/* Signature */}
@@ -464,14 +611,15 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <PenLine className="h-4 w-4" />
       </button>
 
-      {/* Link */}
+      {/* Links (Add Link + Auto-Detect URLs) */}
       <button
         type="button"
-        title="Add Link (URL or Page Jump)"
-        onClick={() => selectTool('link')}
+        title="Add Link or Make Links Clickable (Auto-Detect URLs)"
+        onClick={() => setOpenFlyout(openFlyout === 'links' ? null : 'links')}
         className={railBtnClass(!handTool && activeTool === 'link')}
       >
         <Link2 className="h-4 w-4" />
+        <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
       {/* Measure */}
@@ -485,14 +633,15 @@ export const PdfToolRail: React.FC<PdfToolRailProps> = ({
         <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
-      {/* Redact */}
+      {/* Redact & Find/Replace */}
       <button
         type="button"
-        title="Mark for Redaction"
-        onClick={() => selectTool('redact')}
+        title="Redact, Search & Redact (PII), or Find & Replace Text"
+        onClick={() => setOpenFlyout(openFlyout === 'redact' ? null : 'redact')}
         className={railBtnClass(!handTool && activeTool === 'redact')}
       >
         <ShieldAlert className="h-4 w-4" />
+        <span className="absolute bottom-1 right-1 h-1 w-1 rounded-full bg-current opacity-60" />
       </button>
 
       {renderFlyout()}

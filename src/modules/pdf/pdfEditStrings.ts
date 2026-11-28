@@ -63,7 +63,14 @@ export const PDF_TOOL_HINTS: Record<PdfAnnotationTool, string> = {
   'measure-distance': 'Click and drag between two points to measure distance · Esc to cancel',
   'measure-area': 'Click vertices to measure polygon area & perimeter · Double-click to finish',
   redact: 'Drag to mark regions for permanent pixel-level redaction · Esc to cancel',
+  'edit-text': 'Edit Text (Beta / Best-effort): hover and click any PDF text block to edit in place · Esc to cancel',
+  'add-text': 'Click anywhere to add selectable/searchable real PDF page text · Esc to cancel',
+  'edit-image': 'Edit Images (Beta): click an existing PDF image to move, resize, rotate, replace, crop, delete, or extract',
+  whiteout: 'Click and drag to draw a whiteout / eraser rectangle over page content · Esc to cancel',
 };
+
+export const PDF_FONT_MATCH_WHY_EXPLANATION =
+  'PDF files frequently embed only a partial subset of their original font (containing only the glyphs originally used on the page) or reference proprietary system fonts not available offline. eSZ OFFICE automatically substitutes the closest metric-compatible open-source font bundled locally (Liberation Sans/Serif/Mono, Carlito, or Caladea) so line widths and layout stay closely aligned without any server uploads.';
 
 export function formatDynamicStampText(baseLabel: string, author: string): string {
   const now = new Date();

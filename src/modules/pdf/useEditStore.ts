@@ -38,6 +38,8 @@ export interface PdfEditSnapshot {
 export interface PdfDocumentEditState {
   history: HistoryState<PdfEditSnapshot>;
   selectedIds: string[];
+  activeTextEditId: string | null;
+  activeImageEditId: string | null;
   activeTool: PdfAnnotationTool;
   clipboard: PdfAnnotationItem[];
   formatPainterStyle: Partial<PdfAnnotationItem> | null;
@@ -112,6 +114,10 @@ export function getDefaultStyleForTool(
     preset = {color: '#2563EB', strokeColor: '#2563EB', fillColor: '#DBEAFE', opacity: 0.25, strokeWidth: 1.5, strokeStyle: 'dashed'};
   } else if (tool === 'measure-distance' || tool === 'measure-area') {
     preset = {color: '#7C3AED', strokeColor: '#7C3AED', fillColor: '#EDE9FE', opacity: 0.85, strokeWidth: 2};
+  } else if (tool === 'add-text') {
+    preset = {color: '#0F172A', strokeColor: 'transparent', fillColor: 'transparent', fontFamily: 'Liberation Sans', fontSize: 13};
+  } else if (tool === 'whiteout') {
+    preset = {color: '#FFFFFF', fillColor: '#FFFFFF', strokeColor: 'transparent', opacity: 1, strokeWidth: 1};
   }
 
   return {
@@ -128,6 +134,8 @@ function createInitialDocState(): PdfDocumentEditState {
       150, // >= 100 steps required by Phase 0 spec
     ),
     selectedIds: [],
+    activeTextEditId: null,
+    activeImageEditId: null,
     activeTool: 'select',
     clipboard: [],
     formatPainterStyle: null,
@@ -225,6 +233,17 @@ interface PdfEditStoreState {
 
   // Stroke-level eraser command
   eraseStrokeAt: (fileId: string, pageIndex: number, pt: PdfPoint, radiusNorm?: number) => boolean;
+
+  // Phase 2: Existing PDF text & image edit commands (all undoable)
+  selectTextEdit: (fileId: string, id: string | null) => void;
+  upsertTextEdit: (fileId: string, item: PdfTextEditItem, recordHistory?: boolean) => void;
+  deleteTextEdit: (fileId: string, id: string) => void;
+  clearTextEdits: (fileId: string, recordHistory?: boolean) => void;
+
+  selectImageEdit: (fileId: string, id: string | null) => void;
+  upsertImageEdit: (fileId: string, item: PdfImageEditItem, recordHistory?: boolean) => void;
+  deleteImageEdit: (fileId: string, id: string) => void;
+  clearImageEdits: (fileId: string, recordHistory?: boolean) => void;
 
   // Undo / Redo
   undo: (fileId: string) => boolean;
@@ -974,6 +993,164 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
     return true;
   },
 
+  selectTextEdit: (fileId, id) => {
+    set((state) => ({
+      docs: {
+        ...state.docs,
+        [fileId]: {
+          ...getOrCreateDoc(state.docs, fileId),
+          activeTextEditId: id,
+          activeImageEditId: id ? null : getOrCreateDoc(state.docs, fileId).activeImageEditId,
+          selectedIds: id ? [] : getOrCreateDoc(state.docs, fileId).selectedIds,
+        },
+      },
+    }));
+  },
+
+  upsertTextEdit: (fileId, item, recordHistory = true) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      const existingIdx = present.textEdits.findIndex((t) => t.id === item.id);
+      if (existingIdx >= 0) {
+        present.textEdits[existingIdx] = {...item, updatedAt: Date.now()};
+      } else {
+        present.textEdits.push({...item, updatedAt: Date.now()});
+      }
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: recordHistory
+              ? pushHistory(current.history, present)
+              : {...current.history, present},
+            activeTextEditId: item.id,
+            dirty: true,
+          },
+        },
+      };
+    });
+  },
+
+  deleteTextEdit: (fileId, id) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      present.textEdits = present.textEdits.filter((t) => t.id !== id);
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: pushHistory(current.history, present),
+            activeTextEditId: current.activeTextEditId === id ? null : current.activeTextEditId,
+            dirty: true,
+          },
+        },
+      };
+    });
+  },
+
+  clearTextEdits: (fileId, recordHistory = false) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      present.textEdits = [];
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: recordHistory
+              ? pushHistory(current.history, present)
+              : {...current.history, present},
+            activeTextEditId: null,
+          },
+        },
+      };
+    });
+  },
+
+  selectImageEdit: (fileId, id) => {
+    set((state) => ({
+      docs: {
+        ...state.docs,
+        [fileId]: {
+          ...getOrCreateDoc(state.docs, fileId),
+          activeImageEditId: id,
+          activeTextEditId: id ? null : getOrCreateDoc(state.docs, fileId).activeTextEditId,
+          selectedIds: id ? [] : getOrCreateDoc(state.docs, fileId).selectedIds,
+        },
+      },
+    }));
+  },
+
+  upsertImageEdit: (fileId, item, recordHistory = true) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      const existingIdx = present.imageEdits.findIndex((img) => img.id === item.id);
+      if (existingIdx >= 0) {
+        present.imageEdits[existingIdx] = {...item, updatedAt: Date.now()};
+      } else {
+        present.imageEdits.push({...item, updatedAt: Date.now()});
+      }
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: recordHistory
+              ? pushHistory(current.history, present)
+              : {...current.history, present},
+            activeImageEditId: item.deleted ? null : item.id,
+            dirty: true,
+          },
+        },
+      };
+    });
+  },
+
+  deleteImageEdit: (fileId, id) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      present.imageEdits = present.imageEdits.filter((img) => img.id !== id);
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: pushHistory(current.history, present),
+            activeImageEditId: current.activeImageEditId === id ? null : current.activeImageEditId,
+            dirty: true,
+          },
+        },
+      };
+    });
+  },
+
+  clearImageEdits: (fileId, recordHistory = false) => {
+    set((state) => {
+      const current = getOrCreateDoc(state.docs, fileId);
+      const present = cloneSnapshot(current.history.present);
+      present.imageEdits = [];
+      return {
+        docs: {
+          ...state.docs,
+          [fileId]: {
+            ...current,
+            history: recordHistory
+              ? pushHistory(current.history, present)
+              : {...current.history, present},
+            activeImageEditId: null,
+          },
+        },
+      };
+    });
+  },
+
   undo: (fileId) => {
     const doc = getOrCreateDoc(get().docs, fileId);
     if (!canUndo(doc.history)) return false;
@@ -986,6 +1163,8 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
             ...current,
             history: undoHistory(current.history),
             selectedIds: [],
+            activeTextEditId: null,
+            activeImageEditId: null,
             dirty: true,
           },
         },
@@ -1006,6 +1185,8 @@ export const useEditStore = create<PdfEditStoreState>((set, get) => ({
             ...current,
             history: redoHistory(current.history),
             selectedIds: [],
+            activeTextEditId: null,
+            activeImageEditId: null,
             dirty: true,
           },
         },

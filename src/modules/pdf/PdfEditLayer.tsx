@@ -33,11 +33,15 @@ import {
   domSelectionToNormalizedQuads,
   smoothFreehandPoints,
 } from './pdfCoordUtils';
+import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {PDF_HIGHLIGHT_SWATCHES, formatDynamicStampText} from './pdfEditStrings';
 import {sanitizePdfExternalUrl} from './pdfViewerUtils';
+import {samplePageBackgroundColor} from './pdfTextEdit';
+import {PdfContentEditOverlays} from './PdfContentEditOverlays';
 
 export interface PdfEditLayerProps {
   fileId: string;
+  pdfDoc?: PDFDocumentProxy;
   pageNumber: number; // 1-based
   pageIndex: number; // 0-based
   cssWidth: number;
@@ -133,6 +137,8 @@ function renderSvgLineEnding(
 
 export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
   fileId,
+  pdfDoc,
+  pageNumber,
   pageIndex,
   cssWidth,
   cssHeight,
@@ -618,7 +624,15 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
 
     if (activeTool === 'select') {
       store.clearSelection(fileId);
+      store.selectTextEdit(fileId, null);
+      store.selectImageEdit(fileId, null);
       setEditingTextId(null);
+      return;
+    }
+
+    if (activeTool === 'edit-text' || activeTool === 'edit-image') {
+      store.selectTextEdit(fileId, null);
+      store.selectImageEdit(fileId, null);
       return;
     }
 
@@ -631,16 +645,16 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
 
     const style = getDefaultStyleForTool(activeTool, toolDefaults);
 
-    // Click-to-place tools
-    if (activeTool === 'text') {
+    // Click-to-place tools (FreeText box OR real selectable PDF page text)
+    if (activeTool === 'text' || activeTool === 'add-text') {
       const created = store.addAnnotation(fileId, {
         pageIndex,
-        tool: 'text',
+        tool: activeTool,
         x: Math.min(0.72, pt.x),
         y: Math.min(0.88, pt.y),
-        width: 0.26,
+        width: 0.28,
         height: 0.06,
-        text: 'Type text...',
+        text: activeTool === 'add-text' ? 'Type page text...' : 'Type text...',
         color: style.color,
         fillColor: style.fillColor,
         strokeColor: style.strokeColor,
@@ -896,6 +910,13 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
         });
       } else {
         const quad: PdfQuad = [minX, minY, minX + w, minY, minX, minY + h, minX + w, minY + h];
+        const sampledWhiteoutBg =
+          tool === 'whiteout'
+            ? samplePageBackgroundColor(
+                pageSheetRef.current?.querySelector<HTMLCanvasElement>('canvas[data-page-canvas]') ?? null,
+                {x: minX, y: minY, width: Math.max(0.01, w), height: Math.max(0.01, h)},
+              )
+            : undefined;
         store.addAnnotation(fileId, {
           pageIndex,
           tool,
@@ -907,8 +928,8 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
             tool === 'highlight' || tool === 'underline' || tool === 'strikethrough' || tool === 'squiggly'
               ? [quad]
               : undefined,
-          color: style.color,
-          fillColor: style.fillColor,
+          color: tool === 'whiteout' ? sampledWhiteoutBg || '#FFFFFF' : style.color,
+          fillColor: tool === 'whiteout' ? sampledWhiteoutBg || '#FFFFFF' : style.fillColor,
           strokeColor: style.strokeColor,
           strokeWidth: style.strokeWidth,
           strokeStyle: style.strokeStyle,
@@ -1098,7 +1119,8 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
       );
     }
 
-    if (ann.tool === 'rect' || ann.tool === 'rounded-rect' || ann.tool === 'redact') {
+    if (ann.tool === 'rect' || ann.tool === 'rounded-rect' || ann.tool === 'redact' || ann.tool === 'whiteout') {
+      const isWhiteout = ann.tool === 'whiteout';
       return (
         <g key={ann.id} transform={rotTransform} {...commonProps}>
           <rect
@@ -1107,10 +1129,20 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
             width={w}
             height={h}
             rx={ann.tool === 'rounded-rect' ? (ann.borderRadius ?? 10) * scale : 0}
-            fill={ann.tool === 'redact' ? '#000000' : fillCol}
-            stroke={ann.tool === 'redact' ? '#EF4444' : ann.strokeColor === 'transparent' ? 'none' : strokeCol}
-            strokeWidth={ann.tool === 'redact' ? 1.5 : sw}
-            strokeDasharray={ann.tool === 'redact' ? '4 2' : dash}
+            fill={ann.tool === 'redact' ? '#000000' : isWhiteout ? (ann.fillColor && ann.fillColor !== 'transparent' ? ann.fillColor : '#FFFFFF') : fillCol}
+            stroke={
+              ann.tool === 'redact'
+                ? '#EF4444'
+                : isWhiteout
+                  ? isEditing
+                    ? '#94A3B8'
+                    : 'none'
+                  : ann.strokeColor === 'transparent'
+                    ? 'none'
+                    : strokeCol
+            }
+            strokeWidth={ann.tool === 'redact' ? 1.5 : isWhiteout ? 1 : sw}
+            strokeDasharray={ann.tool === 'redact' ? '4 2' : isWhiteout ? '3 2' : dash}
             opacity={ann.tool === 'redact' ? 0.92 : ann.opacity}
           />
         </g>
@@ -1460,9 +1492,25 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
               width={bw}
               height={bh}
               rx={draftBox.tool === 'rounded-rect' ? 10 * scale : 0}
-              fill={draftBox.tool === 'highlight' ? st.color : draftBox.tool === 'redact' ? '#000000' : 'none'}
-              fillOpacity={draftBox.tool === 'highlight' ? 0.38 : draftBox.tool === 'redact' ? 0.85 : 0}
-              stroke={st.color}
+              fill={
+                draftBox.tool === 'highlight'
+                  ? st.color
+                  : draftBox.tool === 'redact'
+                    ? '#000000'
+                    : draftBox.tool === 'whiteout'
+                      ? '#FFFFFF'
+                      : 'none'
+              }
+              fillOpacity={
+                draftBox.tool === 'highlight'
+                  ? 0.38
+                  : draftBox.tool === 'redact'
+                    ? 0.85
+                    : draftBox.tool === 'whiteout'
+                      ? 0.96
+                      : 0
+              }
+              stroke={draftBox.tool === 'whiteout' ? '#64748B' : st.color}
               strokeWidth={1.8}
               strokeDasharray="4 2"
             />
@@ -1538,10 +1586,11 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
         )}
       </svg>
 
-      {/* 2. HTML Object Layer (FreeText, Callout box, Sticky Note pin, Stamp, Image, Signature) */}
+      {/* 2. HTML Object Layer (FreeText, Add Page Text, Callout box, Sticky Note pin, Stamp, Image, Signature) */}
       {pageAnns.map((ann) => {
         if (
           ann.tool !== 'text' &&
+          ann.tool !== 'add-text' &&
           ann.tool !== 'callout' &&
           ann.tool !== 'sticky' &&
           ann.tool !== 'stamp' &&
@@ -1633,8 +1682,10 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
           );
         }
 
-        // FreeText & Callout Box (auto-grow, double-click inline edit, bundled fonts)
-        if (ann.tool === 'text' || ann.tool === 'callout') {
+        // FreeText, Add Page Text & Callout Box (auto-grow, double-click inline edit, bundled fonts)
+        if (ann.tool === 'text' || ann.tool === 'add-text' || ann.tool === 'callout') {
+          const isAddText = ann.tool === 'add-text';
+          const isInvisibleOcr = isAddText && (ann.opacity ?? 1) <= 0.02;
           const hasFill = ann.fillColor && ann.fillColor !== 'transparent';
           const hasStroke = ann.strokeColor && ann.strokeColor !== 'transparent';
           return (
@@ -1655,11 +1706,28 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
                 top,
                 width,
                 minHeight: height,
-                opacity: ann.opacity ?? 1,
-                backgroundColor: hasFill ? ann.fillColor : 'transparent',
-                borderColor: hasStroke ? ann.strokeColor : isEditing && isSelected ? '#2563EB' : 'transparent',
-                borderWidth: hasStroke ? Math.max(1, (ann.strokeWidth || 1.5) * scale) : isEditing && isSelected ? 1 : 0,
-                borderStyle: ann.strokeStyle === 'dashed' ? 'dashed' : ann.strokeStyle === 'dotted' ? 'dotted' : 'solid',
+                opacity: isInvisibleOcr ? (isEditing ? 0.5 : 0) : ann.opacity ?? 1,
+                backgroundColor: hasFill ? ann.fillColor : isInvisibleOcr && isEditing ? 'rgba(59,130,246,0.08)' : 'transparent',
+                borderColor: hasStroke
+                  ? ann.strokeColor
+                  : isEditing && (isSelected || isAddText)
+                    ? isAddText
+                      ? '#10B981'
+                      : '#2563EB'
+                    : 'transparent',
+                borderWidth: hasStroke
+                  ? Math.max(1, (ann.strokeWidth || 1.5) * scale)
+                  : isEditing && (isSelected || isAddText)
+                    ? 1
+                    : 0,
+                borderStyle:
+                  isAddText && !hasStroke
+                    ? 'dashed'
+                    : ann.strokeStyle === 'dashed'
+                      ? 'dashed'
+                      : ann.strokeStyle === 'dotted'
+                        ? 'dotted'
+                        : 'solid',
                 borderRadius: ann.tool === 'callout' ? 5 : ann.borderRadius ?? 2,
                 color: ann.color,
                 fontFamily: `"${ann.fontFamily || 'Liberation Sans'}", sans-serif`,
@@ -1675,6 +1743,11 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
               }}
               className="absolute px-1.5 py-1"
             >
+              {isAddText && isEditing && (
+                <span className="pointer-events-none absolute -top-4 left-0 rounded bg-emerald-600 px-1 py-0.5 text-[8px] font-bold uppercase tracking-wider text-white">
+                  {isInvisibleOcr ? 'OCR Layer' : 'Page Text'}
+                </span>
+              )}
               {isEditingThisText ? (
                 <textarea
                   autoFocus
@@ -2103,6 +2176,21 @@ export const PdfEditLayer: React.FC<PdfEditLayerProps> = ({
           </button>
         </div>
       )}
+
+      {/* 6. Phase 2 Existing Content Overlays (Edit Text Beta + Edit Page Images) */}
+      <PdfContentEditOverlays
+        fileId={fileId}
+        pdfDoc={pdfDoc}
+        pageNumber={pageNumber}
+        pageIndex={pageIndex}
+        cssWidth={cssWidth}
+        cssHeight={cssHeight}
+        scale={scale}
+        isEditing={isEditing}
+        handTool={handTool}
+        pageSheetRef={pageSheetRef}
+        onToast={onToast}
+      />
     </div>
   );
 };

@@ -711,10 +711,11 @@ const PdfPageSlot: React.FC<PageSlotProps> = React.memo(
             </div>
           )}
 
-          {/* Phase 0/1 Virtualized Interactive Edit & Annotation Layer */}
+          {/* Phase 0/1/2 Virtualized Interactive Edit & Annotation Layer */}
           {shouldRender && (
             <PdfEditLayer
               fileId={fileId}
+              pdfDoc={pdfDoc}
               pageNumber={pageNumber}
               pageIndex={pageNumber - 1}
               cssWidth={metrics.cssWidth}

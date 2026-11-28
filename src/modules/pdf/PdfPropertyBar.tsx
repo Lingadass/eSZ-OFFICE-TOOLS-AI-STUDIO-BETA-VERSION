@@ -6,8 +6,10 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Bold,
+  Check,
   Copy,
   Crop,
+  Download,
   FlipHorizontal2,
   FlipVertical2,
   Group,
@@ -16,6 +18,8 @@ import {
   Link2,
   Lock,
   Paintbrush,
+  RotateCcw,
+  RotateCw,
   Sparkles,
   Trash2,
   Underline,
@@ -37,17 +41,315 @@ import {sanitizePdfExternalUrl} from './pdfViewerUtils';
 export interface PdfPropertyBarProps {
   fileId: string;
   pageCount: number;
+  onAutoDetectLinks?: () => void;
+  onCommitContentEdits?: () => void;
+  isCommittingContent?: boolean;
   onToast?: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
-export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount, onToast}) => {
+export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({
+  fileId,
+  pageCount,
+  onAutoDetectLinks,
+  onCommitContentEdits,
+  isCommittingContent = false,
+  onToast,
+}) => {
   const docState = useEditStore((s) => s.docs[fileId]);
   const toolDefaults = useEditStore((s) => s.toolDefaults);
   const replaceImgInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceExistingImgInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!docState) return null;
 
   const annotations = docState.history.present.annotations;
+  const textEdits = docState.history.present.textEdits;
+  const imageEdits = docState.history.present.imageEdits;
+  const activeTextEdit = docState.activeTextEditId
+    ? textEdits.find((t) => t.id === docState.activeTextEditId) ?? null
+    : null;
+  const activeImageEdit = docState.activeImageEditId
+    ? imageEdits.find((i) => i.id === docState.activeImageEditId) ?? null
+    : null;
+
+  const pendingContentCount =
+    textEdits.length +
+    imageEdits.length +
+    annotations.filter((a) => a.tool === 'add-text' || a.tool === 'whiteout').length;
+
+  const renderApplyContentButton = () => {
+    if (pendingContentCount === 0 || !onCommitContentEdits) return null;
+    return (
+      <button
+        type="button"
+        disabled={isCommittingContent}
+        onClick={onCommitContentEdits}
+        data-pdf-apply-content-edits="true"
+        className="ml-auto flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+      >
+        <Check className="h-3.5 w-3.5" />
+        {isCommittingContent
+          ? 'Applying...'
+          : `Apply ${pendingContentCount} Content Edit${pendingContentCount === 1 ? '' : 's'}`}
+      </button>
+    );
+  };
+
+  // Contextual Bar A: Phase 2 In-Place Text Edit selected
+  if (activeTextEdit) {
+    const updateTextEdit = (patch: Partial<typeof activeTextEdit>) => {
+      useEditStore.getState().upsertTextEdit(fileId, {...activeTextEdit, ...patch}, true);
+    };
+    return (
+      <div
+        data-pdf-property-bar="true"
+        className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-1.5 text-xs shadow-xs backdrop-blur dark:border-slate-800 dark:bg-slate-900/95"
+      >
+        <span className="rounded-md bg-blue-100 px-2 py-0.5 text-[11px] font-semibold text-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
+          Edit Text (Beta)
+        </span>
+        <select
+          aria-label="Edit text font family"
+          value={activeTextEdit.fontFamily}
+          onChange={(e) => updateTextEdit({fontFamily: e.target.value})}
+          className="h-6 rounded border border-slate-200 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+        >
+          {PDF_BUNDLED_FONT_FAMILIES.map((f) => (
+            <option key={f.value} value={f.value}>
+              {f.label}
+            </option>
+          ))}
+        </select>
+        <input
+          type="number"
+          aria-label="Edit text font size"
+          min={6}
+          max={96}
+          value={Math.round(activeTextEdit.fontSize)}
+          onChange={(e) =>
+            updateTextEdit({fontSize: Math.max(6, Math.min(96, Number(e.target.value) || 11))})
+          }
+          className="h-6 w-12 rounded border border-slate-200 bg-white px-1 text-center text-[11px] dark:border-slate-700 dark:bg-slate-800"
+        />
+        <button
+          type="button"
+          title="Bold"
+          onClick={() => updateTextEdit({bold: !activeTextEdit.bold})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeTextEdit.bold ? 'bg-blue-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Bold className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Italic"
+          onClick={() => updateTextEdit({italic: !activeTextEdit.italic})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeTextEdit.italic ? 'bg-blue-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Italic className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Align Left"
+          onClick={() => updateTextEdit({align: 'left'})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            (activeTextEdit.align ?? 'left') === 'left' ? 'bg-slate-200 dark:bg-slate-700' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <AlignLeft className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Align Center"
+          onClick={() => updateTextEdit({align: 'center'})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeTextEdit.align === 'center' ? 'bg-slate-200 dark:bg-slate-700' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <AlignCenter className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Align Right"
+          onClick={() => updateTextEdit({align: 'right'})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeTextEdit.align === 'right' ? 'bg-slate-200 dark:bg-slate-700' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <AlignRight className="h-3.5 w-3.5" />
+        </button>
+        <label className="flex items-center gap-1 border-l border-slate-200 pl-2 text-[10px] text-slate-500 dark:border-slate-700">
+          <span>Text</span>
+          <input
+            type="color"
+            value={activeTextEdit.color || '#0F172A'}
+            onChange={(e) => updateTextEdit({color: e.target.value})}
+            className="h-5 w-5 cursor-pointer rounded border border-slate-200 p-0"
+          />
+        </label>
+        {!activeTextEdit.isNewParagraph && (
+          <label className="flex items-center gap-1 text-[10px] text-slate-500">
+            <span>Cover</span>
+            <input
+              type="color"
+              value={activeTextEdit.backgroundColor || '#FFFFFF'}
+              onChange={(e) => updateTextEdit({backgroundColor: e.target.value})}
+              className="h-5 w-5 cursor-pointer rounded border border-slate-200 p-0"
+            />
+          </label>
+        )}
+        <label className="flex cursor-pointer items-center gap-1 border-l border-slate-200 pl-2 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-300">
+          <input
+            type="checkbox"
+            checked={Boolean(activeTextEdit.invisibleTextLayer)}
+            onChange={(e) => updateTextEdit({invisibleTextLayer: e.target.checked})}
+            className="accent-blue-600"
+          />
+          OCR Layer
+        </label>
+        <button
+          type="button"
+          onClick={() => useEditStore.getState().deleteTextEdit(fileId, activeTextEdit.id)}
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+        >
+          <RotateCcw className="h-3 w-3" /> Revert
+        </button>
+        {renderApplyContentButton()}
+      </div>
+    );
+  }
+
+  // Contextual Bar B: Phase 2 Existing PDF Image Edit selected
+  if (activeImageEdit) {
+    const updateImg = (patch: Partial<typeof activeImageEdit>) => {
+      useEditStore.getState().upsertImageEdit(fileId, {...activeImageEdit, ...patch}, true);
+    };
+    const handleExtractPng = () => {
+      const src = activeImageEdit.replacementDataUrl || activeImageEdit.originalImageDataUrl;
+      if (!src) {
+        onToast?.('Image preview is not available to extract yet.', 'error');
+        return;
+      }
+      const a = document.createElement('a');
+      a.href = src;
+      a.download = `${activeImageEdit.objectName || 'pdf-image'}.png`;
+      a.click();
+      onToast?.('Extracted PNG image.', 'success');
+    };
+    return (
+      <div
+        data-pdf-property-bar="true"
+        className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white/95 px-3 py-1.5 text-xs shadow-xs backdrop-blur dark:border-slate-800 dark:bg-slate-900/95"
+      >
+        <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+          PDF Image: {activeImageEdit.objectName}
+        </span>
+        <button
+          type="button"
+          onClick={() => replaceExistingImgInputRef.current?.click()}
+          className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+        >
+          <ImagePlus className="h-3.5 w-3.5" /> Replace
+        </button>
+        <button
+          type="button"
+          title="Rotate 90° clockwise"
+          onClick={() => updateImg({rotation: ((activeImageEdit.rotation || 0) + 90) % 360})}
+          className="flex h-6 w-6 items-center justify-center rounded hover:bg-slate-100 dark:hover:bg-slate-800"
+        >
+          <RotateCw className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Flip Horizontal"
+          onClick={() => updateImg({flipX: !activeImageEdit.flipX})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeImageEdit.flipX ? 'bg-emerald-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <FlipHorizontal2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          title="Flip Vertical"
+          onClick={() => updateImg({flipY: !activeImageEdit.flipY})}
+          className={`flex h-6 w-6 items-center justify-center rounded ${
+            activeImageEdit.flipY ? 'bg-emerald-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <FlipVertical2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            updateImg({
+              crop: activeImageEdit.crop ? undefined : {x: 0.1, y: 0.1, width: 0.8, height: 0.8},
+            })
+          }
+          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] ${
+            activeImageEdit.crop ? 'bg-emerald-600 text-white' : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Crop className="h-3 w-3" /> {activeImageEdit.crop ? 'Uncrop' : 'Crop'}
+        </button>
+        <label className="flex items-center gap-1 text-[10px] text-slate-500">
+          <span>Op</span>
+          <input
+            type="range"
+            min={10}
+            max={100}
+            value={Math.round((activeImageEdit.opacity ?? 1) * 100)}
+            onChange={(e) => updateImg({opacity: Number(e.target.value) / 100})}
+            className="w-14 accent-emerald-600"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={handleExtractPng}
+          className="inline-flex items-center gap-1 rounded border border-slate-200 px-2 py-0.5 text-[11px] font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
+        >
+          <Download className="h-3 w-3" /> Extract PNG
+        </button>
+        <button
+          type="button"
+          onClick={() => updateImg({deleted: !activeImageEdit.deleted})}
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+        >
+          <Trash2 className="h-3 w-3" /> {activeImageEdit.deleted ? 'Restore' : 'Delete Image'}
+        </button>
+        <button
+          type="button"
+          onClick={() => useEditStore.getState().deleteImageEdit(fileId, activeImageEdit.id)}
+          className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+        >
+          <RotateCcw className="h-3 w-3" /> Revert
+        </button>
+        {renderApplyContentButton()}
+        <input
+          ref={replaceExistingImgInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === 'string') {
+                updateImg({replacementDataUrl: reader.result, deleted: false});
+              }
+            };
+            reader.readAsDataURL(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
+    );
+  }
+
   const selectedAnns = annotations.filter((a) => docState.selectedIds.includes(a.id));
   const primary = selectedAnns[0] ?? null;
   const targetTool = primary ? primary.tool : docState.activeTool;
@@ -83,13 +385,14 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
     }
   };
 
-  const isTextTool = targetTool === 'text' || targetTool === 'callout';
+  const isTextTool = targetTool === 'text' || targetTool === 'add-text' || targetTool === 'callout';
   const isShapeTool =
     targetTool === 'rect' ||
     targetTool === 'rounded-rect' ||
     targetTool === 'ellipse' ||
     targetTool === 'polygon' ||
     targetTool === 'cloud';
+  const isWhiteoutTool = targetTool === 'whiteout';
   const isLineTool = targetTool === 'line' || targetTool === 'arrow' || targetTool === 'polyline' || targetTool === 'callout';
   const isInkTool = targetTool === 'freehand' || targetTool === 'highlighter-pen';
   const isMarkupTool =
@@ -99,7 +402,7 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
     targetTool === 'squiggly';
   const isMeasureTool = targetTool === 'measure-distance' || targetTool === 'measure-area';
   const isImageTool = primary?.tool === 'image' || primary?.tool === 'signature';
-  const isLinkTool = primary?.tool === 'link';
+  const isLinkTool = primary?.tool === 'link' || docState.activeTool === 'link';
 
   const swatches = isMarkupTool || targetTool === 'highlighter-pen'
     ? PDF_HIGHLIGHT_SWATCHES.map((s) => s.hex)
@@ -116,8 +419,22 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
           ? `${selectedAnns.length} selected`
           : primary
             ? primary.tool.replace('-', ' ')
-            : docState.activeTool.replace('-', ' ')}
+            : docState.activeTool === 'edit-text'
+              ? 'Edit Text (Beta)'
+              : docState.activeTool.replace('-', ' ')}
       </span>
+
+      {/* Helper tips for Phase 2 content tools when nothing is selected yet */}
+      {docState.activeTool === 'edit-text' && !primary && (
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          Click any dashed text block on the page to edit in place (best-effort font matching).
+        </span>
+      )}
+      {docState.activeTool === 'edit-image' && !primary && (
+        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          Click any dashed emerald image box on the page to move, resize, rotate, replace, extract, or delete.
+        </span>
+      )}
 
       {/* Format Painter indicator */}
       {docState.formatPainterStyle && (
@@ -131,7 +448,12 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
       )}
 
       {/* Primary / Stroke Color Swatches */}
-      {!isImageTool && targetTool !== 'eraser' && targetTool !== 'redact' && (
+      {!isImageTool &&
+        !isWhiteoutTool &&
+        targetTool !== 'eraser' &&
+        targetTool !== 'redact' &&
+        targetTool !== 'edit-text' &&
+        targetTool !== 'edit-image' && (
         <div className="flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-slate-700">
           <span className="text-[10px] font-medium text-slate-500">
             {isTextTool ? 'Text' : isShapeTool || isLineTool ? 'Stroke' : 'Color'}
@@ -171,26 +493,28 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
         </div>
       )}
 
-      {/* Fill Color (for Shapes, Text Boxes, Callouts) */}
-      {(isShapeTool || isTextTool) && (
+      {/* Fill Color (for Shapes, Text Boxes, Callouts, Whiteout) */}
+      {(isShapeTool || isTextTool || isWhiteoutTool) && (
         <div className="flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-slate-700">
-          <span className="text-[10px] font-medium text-slate-500">Fill</span>
-          <button
-            type="button"
-            title="Transparent fill"
-            onClick={() => applyPatch({fillColor: 'transparent'}, {fillColor: 'transparent'})}
-            className={`h-4 w-4 rounded border text-[9px] font-bold leading-none ${
-              !curFill || curFill === 'transparent'
-                ? 'border-blue-600 bg-blue-50 text-blue-700'
-                : 'border-slate-300 text-slate-400'
-            }`}
-          >
-            /
-          </button>
+          <span className="text-[10px] font-medium text-slate-500">{isWhiteoutTool ? 'Patch' : 'Fill'}</span>
+          {!isWhiteoutTool && (
+            <button
+              type="button"
+              title="Transparent fill"
+              onClick={() => applyPatch({fillColor: 'transparent'}, {fillColor: 'transparent'})}
+              className={`h-4 w-4 rounded border text-[9px] font-bold leading-none ${
+                !curFill || curFill === 'transparent'
+                  ? 'border-blue-600 bg-blue-50 text-blue-700'
+                  : 'border-slate-300 text-slate-400'
+              }`}
+            >
+              /
+            </button>
+          )}
           <input
             type="color"
             aria-label="Fill color"
-            value={curFill && curFill !== 'transparent' ? curFill : '#FEF08A'}
+            value={curFill && curFill !== 'transparent' ? curFill : isWhiteoutTool ? '#FFFFFF' : '#FEF08A'}
             onChange={(e) => applyPatch({fillColor: e.target.value}, {fillColor: e.target.value})}
             className="h-5 w-5 cursor-pointer rounded border border-slate-200 bg-transparent p-0"
           />
@@ -287,7 +611,7 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
         </label>
       )}
 
-      {/* Text Box / Callout Typography (5 Bundled Fonts) */}
+      {/* Text Box / Add Page Text / Callout Typography (5 Bundled Fonts) */}
       {isTextTool && (
         <div className="flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-slate-700">
           <select
@@ -389,6 +713,23 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
             <option value={1.6}>1.6×</option>
             <option value={2}>2.0×</option>
           </select>
+          {targetTool === 'add-text' && (
+            <label
+              title="Embed invisible selectable text layer (OCR-style)"
+              className="ml-1 flex cursor-pointer items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300"
+            >
+              <input
+                type="checkbox"
+                checked={(primary?.opacity ?? activeDefaults.opacity) <= 0.02}
+                onChange={(e) => {
+                  const op = e.target.checked ? 0.005 : 1;
+                  applyPatch({opacity: op}, {opacity: op});
+                }}
+                className="accent-emerald-600"
+              />
+              Invisible OCR
+            </label>
+          )}
         </div>
       )}
 
@@ -509,60 +850,76 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
         </div>
       )}
 
-      {/* Link Target Editor (strictly validates URL scheme) */}
-      {isLinkTool && primary && (
+      {/* Link Target Editor + Auto-Detect URLs ("Make links clickable") */}
+      {isLinkTool && (
         <div className="flex items-center gap-1.5 border-l border-slate-200 pl-2 dark:border-slate-700">
-          <Link2 className="h-3.5 w-3.5 text-blue-600" />
-          <select
-            aria-label="Link type"
-            value={primary.linkTarget?.type ?? 'url'}
-            onChange={(e) => {
-              const t = e.target.value as 'url' | 'page';
-              applyPatch({
-                linkTarget: t === 'page' ? {type: 'page', value: '1'} : {type: 'url', value: 'https://'},
-              });
-            }}
-            className="h-6 rounded border border-slate-200 bg-white px-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
-          >
-            <option value="url">Web / Email</option>
-            <option value="page">Page Jump</option>
-          </select>
-          {primary.linkTarget?.type === 'page' ? (
-            <input
-              type="number"
-              min={1}
-              max={Math.max(1, pageCount)}
-              value={primary.linkTarget.value}
-              onChange={(e) => applyPatch({linkTarget: {type: 'page', value: e.target.value}})}
-              className="h-6 w-16 rounded border border-slate-200 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
-            />
-          ) : (
-            <input
-              type="text"
-              placeholder="https://example.com"
-              value={primary.linkTarget?.value ?? ''}
-              onChange={(e) => applyPatch({linkTarget: {type: 'url', value: e.target.value}})}
-              onBlur={(e) => {
-                const raw = e.target.value.trim();
-                if (raw && raw !== 'https://' && !sanitizePdfExternalUrl(raw)) {
-                  onToast?.('Only http://, https://, and mailto: links are allowed.', 'error');
-                }
-              }}
-              className="h-6 w-44 rounded border border-slate-200 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-800"
-            />
+          {primary?.tool === 'link' && (
+            <>
+              <Link2 className="h-3.5 w-3.5 text-blue-600" />
+              <select
+                aria-label="Link type"
+                value={primary.linkTarget?.type ?? 'url'}
+                onChange={(e) => {
+                  const t = e.target.value as 'url' | 'page';
+                  applyPatch({
+                    linkTarget: t === 'page' ? {type: 'page', value: '1'} : {type: 'url', value: 'https://'},
+                  });
+                }}
+                className="h-6 rounded border border-slate-200 bg-white px-1 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+              >
+                <option value="url">Web / Email</option>
+                <option value="page">Page Jump</option>
+              </select>
+              {primary.linkTarget?.type === 'page' ? (
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, pageCount)}
+                  value={primary.linkTarget.value}
+                  onChange={(e) => applyPatch({linkTarget: {type: 'page', value: e.target.value}})}
+                  className="h-6 w-16 rounded border border-slate-200 bg-white px-1.5 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                />
+              ) : (
+                <input
+                  type="text"
+                  placeholder="https://example.com"
+                  value={primary.linkTarget?.value ?? ''}
+                  onChange={(e) => applyPatch({linkTarget: {type: 'url', value: e.target.value}})}
+                  onBlur={(e) => {
+                    const raw = e.target.value.trim();
+                    if (raw && raw !== 'https://' && !sanitizePdfExternalUrl(raw)) {
+                      onToast?.('Only http://, https://, and mailto: links are allowed.', 'error');
+                    }
+                  }}
+                  className="h-6 w-44 rounded border border-slate-200 bg-white px-2 text-[11px] dark:border-slate-700 dark:bg-slate-800"
+                />
+              )}
+            </>
+          )}
+          {onAutoDetectLinks && (
+            <button
+              type="button"
+              onClick={onAutoDetectLinks}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200"
+            >
+              <Sparkles className="h-3 w-3" /> Make Links Clickable
+            </button>
           )}
         </div>
       )}
 
       {/* Opacity Slider */}
-      {targetTool !== 'eraser' && targetTool !== 'select' && (
+      {targetTool !== 'eraser' &&
+        targetTool !== 'select' &&
+        targetTool !== 'edit-text' &&
+        targetTool !== 'edit-image' && (
         <label className="flex items-center gap-1 border-l border-slate-200 pl-2 text-[10px] text-slate-500 dark:border-slate-700">
           <span>Op</span>
           <input
             type="range"
             min={10}
             max={100}
-            value={curOpacity}
+            value={Math.max(10, curOpacity)}
             onChange={(e) => {
               const v = Number(e.target.value) / 100;
               applyPatch({opacity: v}, {opacity: v});
@@ -573,8 +930,8 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
         </label>
       )}
 
-      {/* Selection-specific Actions (Z-Order, Lock, Group, Format Painter, Apply to Similar, Duplicate, Delete) */}
-      {primary && (
+      {/* Selection-specific Actions */}
+      {primary ? (
         <div className="ml-auto flex items-center gap-1 border-l border-slate-200 pl-2 dark:border-slate-700">
           <button
             type="button"
@@ -664,7 +1021,20 @@ export const PdfPropertyBar: React.FC<PdfPropertyBarProps> = ({fileId, pageCount
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
+          {pendingContentCount > 0 && onCommitContentEdits && (
+            <button
+              type="button"
+              disabled={isCommittingContent}
+              onClick={onCommitContentEdits}
+              data-pdf-apply-content-edits="true"
+              className="ml-1 flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Check className="h-3 w-3" /> Apply ({pendingContentCount})
+            </button>
+          )}
         </div>
+      ) : (
+        renderApplyContentButton()
       )}
     </div>
   );

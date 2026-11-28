@@ -27,9 +27,16 @@ export type PdfAnnotationTool =
   | 'link'
   | 'measure-distance'
   | 'measure-area'
-  | 'redact';
+  | 'redact'
+  | 'edit-text'
+  | 'add-text'
+  | 'edit-image'
+  | 'whiteout';
 
-export type PdfAnnotationItemTool = Exclude<PdfAnnotationTool, 'select' | 'eraser'>;
+export type PdfAnnotationItemTool = Exclude<
+  PdfAnnotationTool,
+  'select' | 'eraser' | 'edit-text' | 'edit-image'
+>;
 
 export type PdfStrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type PdfLineEndStyle = 'none' | 'arrow' | 'dot' | 'square';
@@ -135,7 +142,7 @@ export interface PdfAnnotationItem {
   importedFromPdf?: boolean;
 }
 
-/** Phase 0 foundation for Phase 2 in-place PDF text editing */
+/** Phase 2: in-place PDF text editing */
 export interface PdfTextEditItem {
   id: string;
   pageIndex: number;
@@ -143,17 +150,24 @@ export interface PdfTextEditItem {
   originalText: string;
   newText: string;
   fontFamily: string;
+  originalFontName?: string;
+  fontMatchNotice?: string;
   fontSize: number;
   color: string;
   bold?: boolean;
   italic?: boolean;
   align?: PdfTextAlign;
+  lineHeight?: number;
   backgroundColor?: string;
+  /** True when adding a brand new paragraph block flattened directly into PDF content */
+  isNewParagraph?: boolean;
+  /** Optional invisible OCR-style selectable text layer mode */
+  invisibleTextLayer?: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
-/** Phase 0 foundation for Phase 2 existing PDF image editing */
+/** Phase 2: existing PDF image editing */
 export interface PdfImageEditItem {
   id: string;
   pageIndex: number;
@@ -165,11 +179,34 @@ export interface PdfImageEditItem {
   height: number;
   rotation: number;
   opacity: number;
+  flipX?: boolean;
+  flipY?: boolean;
   replacementDataUrl?: string;
+  /** Extracted PNG snapshot of the original image for moving/resizing/cropping */
+  originalImageDataUrl?: string;
+  backgroundColor?: string;
   deleted?: boolean;
   crop?: PdfCropRect;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Phase 2: Editable PDF bookmark / outline node */
+export interface PdfBookmarkNode {
+  id: string;
+  title: string;
+  pageNumber: number; // 1-based
+  /** Optional vertical top offset (0 = top of page, 1 = bottom of page) */
+  yRatio?: number;
+  children: PdfBookmarkNode[];
+}
+
+/** Phase 2: Normalized page crop insets (0..0.45 from each visual edge) */
+export interface PdfPageCropBox {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
 }
 
 export interface PdfCustomStamp {
@@ -251,26 +288,28 @@ export function migratePdfAnnotation(
     }
   }
 
-  const isFilledMarkup = raw.tool === 'highlight' || raw.tool === 'redact';
-  const isTextLike = raw.tool === 'text' || raw.tool === 'callout' || raw.tool === 'sticky';
+  const isFilledMarkup = raw.tool === 'highlight' || raw.tool === 'redact' || raw.tool === 'whiteout';
+  const isTextLike = raw.tool === 'text' || raw.tool === 'callout' || raw.tool === 'sticky' || raw.tool === 'add-text';
 
   const defaultFill =
     raw.fillColor ??
     (raw.tool === 'highlight'
       ? baseColor
-      : raw.tool === 'redact'
-        ? '#000000'
-        : raw.tool === 'sticky'
-          ? '#FEF08A'
-          : raw.tool === 'callout'
-            ? '#FFFFFF'
-            : 'transparent');
+      : raw.tool === 'whiteout'
+        ? '#FFFFFF'
+        : raw.tool === 'redact'
+          ? '#000000'
+          : raw.tool === 'sticky'
+            ? '#FEF08A'
+            : raw.tool === 'callout'
+              ? '#FFFFFF'
+              : 'transparent');
 
   const defaultStroke =
     raw.strokeColor ??
     (raw.tool === 'sticky'
       ? '#D97706'
-      : raw.tool === 'text'
+      : raw.tool === 'text' || raw.tool === 'add-text' || raw.tool === 'whiteout'
         ? 'transparent'
         : baseColor);
 
