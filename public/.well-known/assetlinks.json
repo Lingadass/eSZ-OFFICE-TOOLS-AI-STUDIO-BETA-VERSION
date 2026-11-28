@@ -1,0 +1,13 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.eszoffice.app",
+      "sha256_cert_fingerprints": [
+        "00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00"
+      ],
+      "_instructions": "Replace package_name with your Google Play applicationId (e.g. com.yourdomain.eszoffice) and replace sha256_cert_fingerprints with the SHA-256 fingerprint from Google Play App Signing (Play Console -> Setup -> App signing) and your local upload keystore. Remove this _instructions key before publishing."
+    }
+  }
+]
