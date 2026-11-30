@@ -1,7 +1,7 @@
-# eSZ OFFICE — PDF Editing Guide (Phases 0–4)
+# eSZ OFFICE — PDF Editing Guide (Phases 0–5 & Production Hardening)
 
 ## Overview
-eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–4 deliver a standard-compliant PDF annotation suite, direct PDF content-editing toolkit, interactive AcroForm filling & Form Designer, visible Signatures suite, visual/text PDF comparison, optimization presets, extended Office/Markdown converters, attachments & OCG layers panels, File Vault batch PDF operations, and PDF/A & Accessibility auditing — while preserving all STEP 1a/1b performance guarantees (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
+eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–5 and the production hardening pass deliver a standard-compliant PDF annotation suite, direct PDF content-editing toolkit, interactive AcroForm filling & Form Designer, visible Signatures suite, visual/text PDF comparison, optimization presets, extended Office/Markdown converters, attachments & OCG layers panels, File Vault batch PDF operations, PDF/A & Accessibility auditing, and Tamil/Unicode shaping — while preserving strict performance, bundle-splitting, memory-release, security, and accessibility invariants (`<= 7` live canvases, canvas pixel cap, mixed page sizes, rotation-aware text layer).
 
 ## Implemented Capabilities
 
@@ -73,14 +73,14 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–4 de
    - **Clear Form** (with inline confirmation) and **Flatten Form** (permanently bakes filled values into static page content via `form.flatten()` with inline confirmation).
 
 ### Phase 4 — Organize, Optimize & Convert (Extended)
-1. **Compare Two PDFs (`PdfCompareModal.tsx` & `pdfPhase04.ts`)**:
+1. **Compare Two PDFs (`PdfCompareModal.tsx` & `pdfCompare.ts`)**:
    - Compare the active PDF against another PDF from your File Vault or local disk completely offline.
    - **Visual Diff Overlay & Side-by-Side**: Highlights removed pixels in crimson and added pixels in royal blue with an adjustable sensitivity slider and pixel-delta percentage, or switches to side-by-side page inspection.
    - **Text Diff Report**: Deterministic LCS line-by-line text comparison per page with added/removed summary badges and page jump pills.
-2. **Optimize Presets (`PdfOptimizeAndAuditModal.tsx`)**:
+2. **Optimize Presets (`PdfOptimizeAndAuditModal.tsx`, `pdfOptimize.ts`, `pdfAudit.ts`)**:
    - One-click **Web (Balanced)**, **Print (High Quality)**, and **Smallest File** presets with live **Before → After** size & percentage savings preview before applying or saving a copy.
    - Configurable JPEG downsampling (DPI & quality), **Linearize for Fast Web View** (`@mssio/qpdf-wasm`), metadata scrubbing (Author, Title, Producer, XMP), and embedded attachment stripping.
-3. **Extended Offline Converters (`PdfSecurityAndConvertModal.tsx`)**:
+3. **Extended Offline Converters (`PdfSecurityAndConvertModal.tsx`, `pdfConverters.ts`, `pdfConvert.ts`)**:
    - **PDF → Word / Docs (`.docx`)** *(Best-effort)*: Extracts headings and paragraphs directly into an editable Docs file saved in your File Vault.
    - **PDF → Markdown / Plain Text (`.md` / `.txt`)**: Exports structured Markdown or plain text across all pages.
    - **PDF → Sheets (`.xlsx`)** *(Best-effort)*: Heuristic row/column gap table detection into a multi-sheet workbook saved in your File Vault.
@@ -140,6 +140,14 @@ eSZ OFFICE runs **100% locally and offline** inside the browser. Phases 0–4 de
   - Live text boxes render Tamil (`U+0B80–U+0BFF`) and other complex scripts via browser HarfBuzz shaping (`"Noto Sans Tamil", "Latha", "Nirmala UI", "Tamil Sangam MN", system-ui, sans-serif`) with a subtle `Unicode / Tamil` badge in Edit mode.
   - On Editable Save (`pdfAnnotWriter.ts`), exact Unicode codepoints are stored losslessly in ISO 32000 UTF-16BE `/Contents` (`PDFHexString.fromText`) and `ESZData`, verified by automated round-trip tests (`"வணக்கம் உலகம் — eSZ OFFICE"`).
   - For visual appearance streams (`/AP /N`) and flattened exports (`pdfPure.ts`), complex-script text boxes automatically render a crisp 2× DPR HarfBuzz Canvas PNG XObject so Tamil ligatures and vowel signs display accurately across Chrome, Adobe Acrobat, and macOS Preview without garbling.
+
+## Production Hardening (Steps 1–7)
+- **Modular Architecture**: Oversized PDF files were split cleanly into focused modules (`pdfCompare.ts`, `pdfOptimize.ts`, `pdfConverters.ts`, `pdfAttachmentsAndLayers.ts`, `pdfAudit.ts`, `pdfPhase04Shared.ts`, `pdfAnnotGeometry.ts`, `pdfAnnotSerialize.ts`, `pdfFormDataFormats.ts`, `pdfFormDetectAndValidate.ts`, `PdfEditVectorLayer.tsx`, `PdfEditHtmlOverlays.tsx`, `PdfOverlaysControls.tsx`, `PdfOverlaysPreviewPane.tsx`, `PdfOrganizePagesTab.tsx`, `PdfOrganizeGeometryTab.tsx`, `PdfOrganizeToolsTabs.tsx`, `PdfModalsHost.tsx`, `PdfWorkspaceChrome.tsx`, and dedicated hooks).
+- **Bundle Splitting & Lazy Loading**: All 8 PDF modals (`PdfModalsHost.tsx`), secondary panels (`PdfCommentsPanel`, `PdfFormDesigner`, `PdfBookmarksEditor`, `PdfAttachmentsAndLayersPanel`), secondary app views (`FileManagerView`, `SettingsView`, `ImplementationReportView`, `LegalViews`), and heavy converters (`jszip`, `docsPure`, `sheetsPure`, `slidesPure`) are dynamically code-split and loaded only on demand.
+- **Scoped Error Isolation**: Tab-scoped inline `<ErrorBoundary variant="inline">` isolates active document crashes in `WorkspaceView.tsx`, and `<ErrorBoundary variant="modal">` isolates lazy-loaded PDF dialogs in `PdfModalsHost.tsx`.
+- **Memory & Cancellation Hygiene**: Long-running offline engines (`pdfCompare`, `pdfOptimize`, `pdfConverters`, `pdfConvert`, `pdfOcrWorker`, `pdfEngine.applyTrueRedactions`) accept `AbortSignal`, yield between pages, call `page.cleanup()`, and zero out offscreen canvases via `releaseCanvas()` to prevent GPU/memory leaks.
+- **Uniform Modal Accessibility**: All 8 PDF modals share `usePdfModalA11y` for `Escape` dismissal when idle, focus restoration to the triggering button, and guarded backdrop closing.
+- **Security & Offline Purity**: Automated regression tests enforce strict `http:`/`https:`/`mailto:` URL allowlisting, production CSP & security headers (`vite.config.ts`), `public/assets` hygiene (`scripts/check-public-assets.mjs`), and zero `localStorage`, unsafe HTML sinks, or unexpected network APIs inside `src/modules/pdf/`.
 
 ## Known Limitations (Honest Beta / Best-Effort Disclosure)
 - **Tamil & Complex Script Shaping inside PDF Vector Streams**: Client-side `pdf-lib` cannot run OpenType GSUB/GPOS Indic glyph shaping natively, and bundled offline fonts (`Liberation`, `Carlito`, `Caladea`) cover Latin/Cyrillic/Greek scripts. eSZ OFFICE solves this cleanly for PDF text/callout boxes via lossless UTF-16BE `/Contents` preservation + 2× DPR browser HarfBuzz Canvas PNG appearance rendering; however, visual text inside complex-script appearance streams is rasterized rather than vector outline glyphs, and OS-level Tamil font availability (e.g. Noto Sans Tamil / Nirmala UI / Tamil Sangam MN) determines exact glyph styling on-device.

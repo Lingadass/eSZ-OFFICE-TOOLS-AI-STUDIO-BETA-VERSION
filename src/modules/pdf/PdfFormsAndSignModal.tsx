@@ -32,6 +32,8 @@ import {
   renderTypedSignatureToPng,
   saveSavedSignatures,
 } from './pdfSignatureUtils';
+import {releaseCanvas} from './pdfPhase04Shared';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfFormsAndSignModalProps {
   open: boolean;
@@ -119,9 +121,23 @@ export const PdfFormsAndSignModal: React.FC<PdfFormsAndSignModalProps> = ({
     setCameraActive(false);
   }, []);
 
+  const handleClose = useCallback(() => {
+    stopCamera();
+    onClose();
+  }, [stopCamera, onClose]);
+
+  usePdfModalA11y({open, busy: loadingFields, onClose: handleClose});
+
+  useEffect(() => {
+    return () => {
+      stopCamera();
+    };
+  }, [stopCamera]);
+
   useEffect(() => {
     if (!open) {
       stopCamera();
+      releaseCanvas(canvasRef.current);
       return;
     }
     setTab(initialTab);
@@ -281,14 +297,18 @@ export const PdfFormsAndSignModal: React.FC<PdfFormsAndSignModalProps> = ({
     const video = videoRef.current;
     if (!video || video.videoWidth === 0) return;
     const off = document.createElement('canvas');
-    off.width = video.videoWidth;
-    off.height = video.videoHeight;
-    const ctx = off.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(video, 0, 0, off.width, off.height);
-    setSelectedSavedId(null);
-    setCameraRawUrl(off.toDataURL('image/png'));
-    stopCamera();
+    try {
+      off.width = video.videoWidth;
+      off.height = video.videoHeight;
+      const ctx = off.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, off.width, off.height);
+      setSelectedSavedId(null);
+      setCameraRawUrl(off.toDataURL('image/png'));
+      stopCamera();
+    } finally {
+      releaseCanvas(off);
+    }
   };
 
   const getRawActiveSignatureUrl = (): string | null => {
@@ -400,6 +420,9 @@ export const PdfFormsAndSignModal: React.FC<PdfFormsAndSignModalProps> = ({
       aria-modal="true"
       aria-label="PDF Forms and Signature"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 sm:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !loadingFields) handleClose();
+      }}
     >
       <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
@@ -409,7 +432,7 @@ export const PdfFormsAndSignModal: React.FC<PdfFormsAndSignModalProps> = ({
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             aria-label="Close Forms and Signature modal"
             className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >

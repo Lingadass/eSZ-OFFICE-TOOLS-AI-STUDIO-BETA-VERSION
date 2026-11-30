@@ -1,8 +1,9 @@
-import React, {useState} from 'react';
+import React, {useCallback, useState} from 'react';
 import {AlertTriangle, Clock, History, RotateCcw, ShieldCheck, X} from 'lucide-react';
 import {formatBytes} from '../../core/storage/fileRules';
 import type {PdfVersionSnapshotMeta} from './usePdfSafetyAndRecovery';
 import {PDF_UI_STRINGS} from './pdfEditStrings';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 export interface PdfVersionSnapshotsModalProps {
   open: boolean;
@@ -26,6 +27,17 @@ export const PdfVersionSnapshotsModal: React.FC<PdfVersionSnapshotsModalProps> =
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmRevert, setConfirmRevert] = useState(false);
 
+  const handleClose = useCallback(() => {
+    setConfirmRevert(false);
+    onClose();
+  }, [onClose]);
+
+  usePdfModalA11y({
+    open,
+    busy: busyId !== null,
+    onClose: handleClose,
+  });
+
   if (!open) return null;
 
   const originalSnap = snapshots.find((s) => s.isOriginal) ?? null;
@@ -38,9 +50,8 @@ export const PdfVersionSnapshotsModal: React.FC<PdfVersionSnapshotsModalProps> =
       data-testid="pdf-versions-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          setConfirmRevert(false);
-          onClose();
+        if (e.target === e.currentTarget && busyId === null) {
+          handleClose();
         }
       }}
     >

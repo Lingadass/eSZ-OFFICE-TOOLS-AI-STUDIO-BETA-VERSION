@@ -177,18 +177,22 @@ export async function searchPdfForRedactions(
   const all: PdfRedactMatchItem[] = [];
   for (let p = 1; p <= pdfDoc.numPages; p++) {
     const page = await pdfDoc.getPage(p);
-    const vp = page.getViewport({scale: 1, rotation: 0});
-    const content = await page.getTextContent();
-    const runs = extractRawTextRuns(content.items);
-    const pageMatches = matchRedactionRunsOnPage(runs, queryOrRegex, {
-      useRegex: options.useRegex,
-      matchCase: options.matchCase,
-      pageWidthPt: vp.width,
-      pageHeightPt: vp.height,
-      rotationDeg: page.rotate || 0,
-      pageIndex: p - 1,
-    });
-    all.push(...pageMatches);
+    try {
+      const vp = page.getViewport({scale: 1, rotation: 0});
+      const content = await page.getTextContent();
+      const runs = extractRawTextRuns(content.items);
+      const pageMatches = matchRedactionRunsOnPage(runs, queryOrRegex, {
+        useRegex: options.useRegex,
+        matchCase: options.matchCase,
+        pageWidthPt: vp.width,
+        pageHeightPt: vp.height,
+        rotationDeg: page.rotate || 0,
+        pageIndex: p - 1,
+      });
+      all.push(...pageMatches);
+    } finally {
+      page.cleanup();
+    }
   }
   return all;
 }

@@ -31,6 +31,8 @@ import {
   type GeometryScope,
 } from './PdfOrganizeGeometryTab';
 import {PdfOrganizeToolsTabs} from './PdfOrganizeToolsTabs';
+import {releaseCanvas} from './pdfPhase04Shared';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfOrganizeModalProps {
   open: boolean;
@@ -100,6 +102,14 @@ export const PdfOrganizeModal: React.FC<PdfOrganizeModalProps> = ({
 
   const numPages = pdfDoc?.numPages ?? 0;
 
+  usePdfModalA11y({open, busy, onClose});
+
+  useEffect(() => {
+    if (!open || section !== 'geometry') {
+      releaseCanvas(previewCanvasRef.current);
+    }
+  }, [open, section]);
+
   useEffect(() => {
     if (!open) return;
     setPages(
@@ -123,11 +133,13 @@ export const PdfOrganizeModal: React.FC<PdfOrganizeModalProps> = ({
   useEffect(() => {
     if (!open || section !== 'geometry' || !pdfDoc) return;
     let cancelled = false;
+    let renderTask: {cancel: () => void; promise: Promise<void>} | null = null;
     const clampedPage = Math.min(Math.max(1, previewPage), Math.max(1, pdfDoc.numPages));
 
     const drawPreview = async () => {
+      let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
       try {
-        const page = await pdfDoc.getPage(clampedPage);
+        page = await pdfDoc.getPage(clampedPage);
         if (cancelled) return;
         const unscaled = page.getViewport({scale: 1});
         const scale = Math.min(340 / Math.max(1, unscaled.width), 390 / Math.max(1, unscaled.height));
@@ -140,14 +152,24 @@ export const PdfOrganizeModal: React.FC<PdfOrganizeModalProps> = ({
         if (!ctx) return;
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({canvasContext: ctx, viewport, canvas}).promise;
+        renderTask = page.render({canvasContext: ctx, viewport, canvas});
+        await renderTask.promise;
       } catch {
         // Ignore cancelled preview render
+      } finally {
+        page?.cleanup();
       }
     };
     void drawPreview();
     return () => {
       cancelled = true;
+      if (renderTask) {
+        try {
+          renderTask.cancel();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, [open, section, pdfDoc, previewPage]);
 
@@ -528,6 +550,9 @@ export const PdfOrganizeModal: React.FC<PdfOrganizeModalProps> = ({
       aria-modal="true"
       aria-label="Organize PDF pages and properties"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 sm:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">

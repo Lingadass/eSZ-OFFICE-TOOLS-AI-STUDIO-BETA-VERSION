@@ -24,6 +24,7 @@ import {
 } from './pdfSearchRedact';
 import type {PdfAnnotationItem, PdfTextEditItem} from './pdfTypes';
 import {useEditStore} from './useEditStore';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 export interface PdfFindReplaceRedactModalProps {
   open: boolean;
@@ -70,6 +71,12 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
   const [selectedRedactIds, setSelectedRedactIds] = useState<Set<string>>(new Set());
   const [scrubMetadata, setScrubMetadata] = useState(true);
   const [confirmPermanent, setConfirmPermanent] = useState(false);
+
+  const {beginCancellableJob, cancelActiveJob, finishCancellableJob} = usePdfModalA11y({
+    open,
+    busy,
+    onClose,
+  });
 
   useEffect(() => {
     if (open) {
@@ -203,8 +210,13 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
     }
 
     setBusy(true);
+    const signal = beginCancellableJob();
     try {
-      let nextBytes = await applyTrueRedactions(pdfBytes, allTargets, activePassword);
+      let nextBytes = await applyTrueRedactions(pdfBytes, allTargets, activePassword, signal);
+      if (signal.aborted) {
+        onToast('Redaction cancelled.', 'info');
+        return;
+      }
       if (scrubMetadata && !activePassword) {
         nextBytes = await scrubPdfMetadataBytes(nextBytes);
       }
@@ -221,8 +233,13 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
       setRedactMatches([]);
       onClose();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'True redaction failed.', 'error');
+      if (signal.aborted) {
+        onToast('Redaction cancelled.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'True redaction failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
     }
   };
@@ -237,6 +254,9 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
       aria-label="Find & Replace or Search & Redact"
       data-testid="pdf-find-replace-redact-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
     >
       <div className="flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
@@ -584,15 +604,26 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
                     Apply True Redaction ({totalPendingRedactions})
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    data-testid="pdf-confirm-permanent-redaction-btn"
-                    onClick={() => void handleApplyTrueRedactionNow()}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-800 px-4 text-xs font-bold text-white ring-2 ring-rose-400 hover:bg-rose-900 disabled:opacity-50"
-                  >
-                    {busy ? 'Redacting...' : `Confirm Permanent Redaction (${totalPendingRedactions})`}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {busy && (
+                      <button
+                        type="button"
+                        onClick={cancelActiveJob}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      data-testid="pdf-confirm-permanent-redaction-btn"
+                      onClick={() => void handleApplyTrueRedactionNow()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-800 px-4 text-xs font-bold text-white ring-2 ring-rose-400 hover:bg-rose-900 disabled:opacity-50"
+                    >
+                      {busy ? 'Redacting...' : `Confirm Permanent Redaction (${totalPendingRedactions})`}
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

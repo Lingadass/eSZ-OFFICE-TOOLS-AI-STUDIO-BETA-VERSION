@@ -14,6 +14,8 @@ import {
   type RawPdfTextItem,
 } from './pdfOverlayLayout';
 import {bakeAnnotationsAndOverlays} from './pdfPure';
+import {releaseCanvas} from './pdfPhase04Shared';
+import {usePdfModalA11y} from './usePdfModalA11y';
 import {PdfOverlaysControls} from './PdfOverlaysControls';
 import {PdfOverlaysPreviewPane} from './PdfOverlaysPreviewPane';
 
@@ -42,10 +44,14 @@ async function extractPageClearance(
 ): Promise<PdfPageTextClearance | null> {
   try {
     const page = await pdfDoc.getPage(pageNumber);
-    const viewport = page.getViewport({scale: 1});
-    const textContent = await page.getTextContent();
-    const rawItems = (textContent.items ?? []) as RawPdfTextItem[];
-    return computePageTextClearance(rawItems, viewport.width, viewport.height);
+    try {
+      const viewport = page.getViewport({scale: 1});
+      const textContent = await page.getTextContent();
+      const rawItems = (textContent.items ?? []) as RawPdfTextItem[];
+      return computePageTextClearance(rawItems, viewport.width, viewport.height);
+    } finally {
+      page.cleanup();
+    }
   } catch {
     return null;
   }
@@ -84,6 +90,14 @@ export const PdfOverlaysModal: React.FC<PdfOverlaysModalProps> = ({
   const [previewScale, setPreviewScale] = useState<number>(0.55);
   const [pageClearance, setPageClearance] = useState<PdfPageTextClearance | null>(null);
   const [renderingPreview, setRenderingPreview] = useState(false);
+
+  usePdfModalA11y({open, busy: applying, onClose});
+
+  useEffect(() => {
+    if (!open) {
+      releaseCanvas(canvasRef.current);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -147,8 +161,9 @@ export const PdfOverlaysModal: React.FC<PdfOverlaysModalProps> = ({
 
     const render = async () => {
       setRenderingPreview(true);
+      let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>> | null = null;
       try {
-        const page = await pdfDoc.getPage(previewPage);
+        page = await pdfDoc.getPage(previewPage);
         if (cancelled) return;
         const unscaled = page.getViewport({scale: 1});
         const clearance = await extractPageClearance(pdfDoc, previewPage);
@@ -182,6 +197,7 @@ export const PdfOverlaysModal: React.FC<PdfOverlaysModalProps> = ({
       } catch {
         // Ignore cancelled renders
       } finally {
+        page?.cleanup();
         if (!cancelled) setRenderingPreview(false);
       }
     };
@@ -336,6 +352,9 @@ export const PdfOverlaysModal: React.FC<PdfOverlaysModalProps> = ({
       aria-modal="true"
       aria-label="PDF Page Numbers, Header/Footer and Watermark"
       data-testid="pdf-overlays-modal"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !applying) onClose();
+      }}
     >
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
         {/* Header */}
