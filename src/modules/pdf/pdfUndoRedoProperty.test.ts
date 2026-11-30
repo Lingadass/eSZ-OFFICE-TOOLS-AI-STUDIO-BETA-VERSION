@@ -152,6 +152,7 @@ describe('Step 3.5: Property-based undo/redo invariant tests on useEditStore', (
             useEditStore.getState().upsertImageEdit(fileId, {
               id,
               pageIndex: 0,
+              objectName: `img_${id}`,
               originalBbox: {x: 0.2, y: 0.2, width: 0.2, height: 0.2},
               x: 0.22,
               y: 0.22,

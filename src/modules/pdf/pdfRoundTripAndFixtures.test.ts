@@ -27,7 +27,6 @@ async function openWithPdfJs(pdfBytes: Uint8Array, password?: string) {
     password,
     useWorkerFetch: false,
     disableFontFace: true,
-    isEvalSupported: false,
   });
   const doc = await loadingTask.promise;
   return {doc, destroy: () => loadingTask.destroy()};
@@ -55,7 +54,7 @@ function buildAllToolAnnotations(): PdfAnnotationItem[] {
     strokeStyle: 'solid',
     zIndex: 1,
     author: 'QA Reviewer',
-    status: 'open',
+    status: 'none',
     replies: [
       {id: `rep_${id}`, author: 'Lead', text: `Reply on ${tool}`, createdAt: now + 1000},
     ],
@@ -98,7 +97,7 @@ function buildAllToolAnnotations(): PdfAnnotationItem[] {
       color: '#D97706',
       fillColor: '#FEF08A',
       text: 'Check compliance clause 4.2',
-      status: 'resolved',
+      status: 'completed',
     }),
     base('a_freehand', 'freehand', {
       points: [
@@ -227,9 +226,9 @@ function buildAllToolAnnotations(): PdfAnnotationItem[] {
       width: 0.14,
       height: 0.08,
       imageDataUrl: TINY_PNG_DATA_URL,
-      flipH: true,
-      flipV: false,
-      crop: {left: 0.1, top: 0.1, right: 0.1, bottom: 0.1},
+      flipX: true,
+      flipY: false,
+      crop: {x: 0.1, y: 0.1, width: 0.8, height: 0.8},
     }),
     base('a_signature', 'signature', {
       x: 0.54,
@@ -464,7 +463,8 @@ describe('Step 3.2 & 3.3: Programmatic 10-category PDF fixtures & full round-tri
       if (orig.leaderPoints) expect(got!.leaderPoints).toEqual(orig.leaderPoints);
       if (orig.linkTarget) expect(got!.linkTarget).toEqual(orig.linkTarget);
       if (orig.crop) expect(got!.crop).toEqual(orig.crop);
-      if (orig.flipH !== undefined) expect(got!.flipH).toBe(orig.flipH);
+      if (orig.flipX !== undefined) expect(got!.flipX).toBe(orig.flipX);
+      if (orig.flipY !== undefined) expect(got!.flipY).toBe(orig.flipY);
       if (orig.measureScale) expect(got!.measureScale).toEqual(orig.measureScale);
     }
   }, 20000);
@@ -481,9 +481,9 @@ describe('Step 3.2 & 3.3: Programmatic 10-category PDF fixtures & full round-tri
         text: 'DRAFT',
         fontSize: 48,
         opacity: 0.2,
-        rotation: -35,
+        rotationDeg: -35,
         color: '#64748B',
-        position: 'center',
+        position: 'center-diagonal',
       },
       headerFooter: {
         enabled: true,
@@ -494,7 +494,6 @@ describe('Step 3.2 & 3.3: Programmatic 10-category PDF fixtures & full round-tri
         footerCenter: 'Confidential',
         footerRight: '',
         fontSize: 9,
-        color: '#475569',
         marginPt: 24,
       },
       pageNumbers: {
@@ -503,7 +502,6 @@ describe('Step 3.2 & 3.3: Programmatic 10-category PDF fixtures & full round-tri
         position: 'bottom-right',
         startNumber: 1,
         fontSize: 9,
-        color: '#475569',
       },
     });
 
