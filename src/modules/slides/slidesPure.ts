@@ -1,6 +1,4 @@
-import JSZip from 'jszip';
-import {PDFDocument, rgb, StandardFonts} from 'pdf-lib';
-import PptxGenJS from 'pptxgenjs';
+import type PptxGenJS from 'pptxgenjs';
 import {
   fitTextToSlideBox,
   getSlideDimensions,
@@ -9,12 +7,14 @@ import {
   type ImportedThemeFonts,
 } from './slidesTextFit';
 import {
+  CURRENT_SLIDES_SCHEMA_VERSION,
   SLIDE_HEIGHT,
   SLIDE_INCH_H,
   SLIDE_INCH_W,
   SLIDE_WIDTH,
   type ChartElement,
   type DeckTemplate,
+  type GroupElement,
   type ImageElement,
   type PersistedSlidesMeta,
   type PresentationDeck,
@@ -736,6 +736,55 @@ export function parseOutlineToSlides(outlineText: string, themeId = 'executive-s
   });
 }
 
+function applyThemeToElement(
+  el: SlideElement,
+  prevTheme: SlideTheme,
+  nextTheme: SlideTheme,
+): SlideElement {
+  if (el.type === 'group') {
+    return {
+      ...el,
+      children: el.children.map((child) => applyThemeToElement(child, prevTheme, nextTheme)),
+    };
+  }
+  if (el.type === 'text') {
+    const nextColor =
+      el.role === 'title'
+        ? nextTheme.headingColor
+        : el.role === 'subtitle'
+          ? nextTheme.mutedColor
+          : nextTheme.bodyColor;
+    return {
+      ...el,
+      color: nextColor,
+      fontFamily: el.role === 'title' ? nextTheme.headingFont : nextTheme.bodyFont,
+    };
+  }
+  if (el.type === 'shape') {
+    const isPrimary = el.fill.toLowerCase() === prevTheme.primary.toLowerCase();
+    const isSurface = el.fill.toLowerCase() === prevTheme.surface.toLowerCase();
+    return {
+      ...el,
+      fill: isPrimary ? nextTheme.primary : isSurface ? nextTheme.surface : el.fill,
+    };
+  }
+  if (el.type === 'table') {
+    return {
+      ...el,
+      headerBg: nextTheme.primary,
+      cellBg: nextTheme.surface,
+      cellColor: nextTheme.bodyColor,
+    };
+  }
+  if (el.type === 'chart') {
+    return {
+      ...el,
+      colors: nextTheme.chartPalette,
+    };
+  }
+  return el;
+}
+
 export function applyThemeToDeck(deck: PresentationDeck, nextThemeId: string): PresentationDeck {
   const prevTheme = getSlideTheme(deck.themeId);
   const nextTheme = getSlideTheme(nextThemeId);
@@ -748,44 +797,7 @@ export function applyThemeToDeck(deck: PresentationDeck, nextThemeId: string): P
         slide.background.toLowerCase() === prevTheme.background.toLowerCase()
           ? nextTheme.background
           : nextTheme.background,
-      elements: slide.elements.map((el) => {
-        if (el.type === 'text') {
-          const nextColor =
-            el.role === 'title'
-              ? nextTheme.headingColor
-              : el.role === 'subtitle'
-                ? nextTheme.mutedColor
-                : nextTheme.bodyColor;
-          return {
-            ...el,
-            color: nextColor,
-            fontFamily: el.role === 'title' ? nextTheme.headingFont : nextTheme.bodyFont,
-          };
-        }
-        if (el.type === 'shape') {
-          const isPrimary = el.fill.toLowerCase() === prevTheme.primary.toLowerCase();
-          const isSurface = el.fill.toLowerCase() === prevTheme.surface.toLowerCase();
-          return {
-            ...el,
-            fill: isPrimary ? nextTheme.primary : isSurface ? nextTheme.surface : el.fill,
-          };
-        }
-        if (el.type === 'table') {
-          return {
-            ...el,
-            headerBg: nextTheme.primary,
-            cellBg: nextTheme.surface,
-            cellColor: nextTheme.bodyColor,
-          };
-        }
-        if (el.type === 'chart') {
-          return {
-            ...el,
-            colors: nextTheme.chartPalette,
-          };
-        }
-        return el;
-      }),
+      elements: slide.elements.map((el) => applyThemeToElement(el, prevTheme, nextTheme)),
     })),
   };
 }
@@ -806,18 +818,43 @@ export function reorderSlides(slides: SlideItem[], fromIndex: number, toIndex: n
   return copy;
 }
 
+export function cloneSlideElementWithNewIds(el: SlideElement): SlideElement {
+  const nextId = createSlideUid(el.type.slice(0, 3));
+  if (el.type === 'group') {
+    return {
+      ...el,
+      id: nextId,
+      children: el.children.map(cloneSlideElementWithNewIds),
+    };
+  }
+  if (el.type === 'table') {
+    return {
+      ...el,
+      id: nextId,
+      rows: el.rows.map((r) => [...r]),
+    };
+  }
+  if (el.type === 'chart') {
+    return {
+      ...el,
+      id: nextId,
+      labels: [...el.labels],
+      values: [...el.values],
+      colors: [...el.colors],
+    };
+  }
+  return {
+    ...el,
+    id: nextId,
+  };
+}
+
 export function duplicateSlideItem(slide: SlideItem): SlideItem {
   return {
     ...slide,
     id: createSlideUid('slide'),
-    elements: slide.elements.map((el) => ({
-      ...el,
-      id: createSlideUid(el.type.slice(0, 3)),
-      ...(el.type === 'table' ? {rows: el.rows.map((r) => [...r])} : {}),
-      ...(el.type === 'chart'
-        ? {labels: [...el.labels], values: [...el.values], colors: [...el.colors]}
-        : {}),
-    })),
+    guides: slide.guides ? slide.guides.map((g) => ({...g, id: createSlideUid('guide')})) : undefined,
+    elements: slide.elements.map(cloneSlideElementWithNewIds),
   };
 }
 
@@ -882,13 +919,72 @@ function pxToIn(px: number, slidePx: number, slideIn: number): number {
   return Number(((px / slidePx) * slideIn).toFixed(3));
 }
 
+function resolveDeckImageSource(
+  el: Pick<ImageElement, 'src' | 'assetId'>,
+  assets?: Record<string, string>,
+): string {
+  if (el.assetId && assets && typeof assets[el.assetId] === 'string' && assets[el.assetId]) {
+    return assets[el.assetId];
+  }
+  return el.src || '';
+}
+
+function flattenElementsForExportInternal(
+  elements: SlideElement[],
+  includeHidden = false,
+): Exclude<SlideElement, GroupElement>[] {
+  const out: Exclude<SlideElement, GroupElement>[] = [];
+  for (const el of elements) {
+    if (!includeHidden && el.hidden) continue;
+    if (el.type === 'group') {
+      const groupCx = el.x + el.width / 2;
+      const groupCy = el.y + el.height / 2;
+      const rad = ((el.rotation || 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      for (const child of el.children) {
+        if (!includeHidden && child.hidden) continue;
+        const localCx = child.x + child.width / 2 - el.width / 2;
+        const localCy = child.y + child.height / 2 - el.height / 2;
+        const rotCx = groupCx + localCx * cos - localCy * sin;
+        const rotCy = groupCy + localCx * sin + localCy * cos;
+        const projected: SlideElement = {
+          ...child,
+          x: rotCx - child.width / 2,
+          y: rotCy - child.height / 2,
+          rotation: ((child.rotation || 0) + (el.rotation || 0)) % 360,
+          opacity: (child.opacity ?? 1) * (el.opacity ?? 1),
+        };
+        if (projected.type === 'group') {
+          out.push(...flattenElementsForExportInternal([projected], includeHidden));
+        } else {
+          out.push(projected);
+        }
+      }
+      continue;
+    }
+    out.push(el);
+  }
+  return out;
+}
+
+export interface DeckExportOptions {
+  includeHiddenSlides?: boolean;
+  includeHiddenElements?: boolean;
+}
+
 /**
  * Exports a PresentationDeck to a genuine OpenXML .pptx binary using PptxGenJS (MIT).
  */
-export async function deckToPptxBytes(deck: PresentationDeck): Promise<Uint8Array> {
-  const Ctor =
-    (PptxGenJS as unknown as {default?: typeof PptxGenJS}).default ?? PptxGenJS;
-  const pptx = new Ctor();
+export async function deckToPptxBytes(
+  deck: PresentationDeck,
+  options?: DeckExportOptions,
+): Promise<Uint8Array> {
+  const mod = await import('pptxgenjs');
+  const PptxCtor =
+    (mod as unknown as {default?: typeof PptxGenJS}).default ??
+    (mod as unknown as typeof PptxGenJS);
+  const pptx = new PptxCtor();
   const dims = getSlideDimensions(deck.aspectRatio);
   pptx.layout = dims.aspectRatio === '4:3' ? 'LAYOUT_4x3' : 'LAYOUT_16x9';
   pptx.title = deck.title || 'Presentation';
@@ -896,8 +992,14 @@ export async function deckToPptxBytes(deck: PresentationDeck): Promise<Uint8Arra
   pptx.subject = 'Created offline with eSZ OFFICE';
 
   const theme = getSlideTheme(deck.themeId);
+  const includeHiddenSlides = options?.includeHiddenSlides ?? true;
+  const includeHiddenElements = options?.includeHiddenElements ?? false;
+  const exportSlides = includeHiddenSlides
+    ? deck.slides
+    : deck.slides.filter((s) => !s.hidden);
+  const finalSlides = exportSlides.length > 0 ? exportSlides : deck.slides;
 
-  deck.slides.forEach((slideItem, slideIdx) => {
+  finalSlides.forEach((slideItem, slideIdx) => {
     const slide = pptx.addSlide();
     slide.background = {color: stripHexHash(slideItem.background, 'FFFFFF')};
 
@@ -912,7 +1014,12 @@ export async function deckToPptxBytes(deck: PresentationDeck): Promise<Uint8Arra
       });
     }
 
-    for (const el of slideItem.elements) {
+    const flatElements = flattenElementsForExportInternal(
+      slideItem.elements,
+      includeHiddenElements,
+    );
+
+    for (const el of flatElements) {
       const x = pxToIn(el.x, dims.width, dims.inchW);
       const y = pxToIn(el.y, dims.height, dims.inchH);
       const w = Math.max(0.15, pxToIn(el.width, dims.width, dims.inchW));
@@ -1001,9 +1108,10 @@ export async function deckToPptxBytes(deck: PresentationDeck): Promise<Uint8Arra
           });
         }
       } else if (el.type === 'image') {
-        if (el.src.startsWith('data:image/')) {
+        const resolvedSrc = resolveDeckImageSource(el, deck.assets);
+        if (resolvedSrc.startsWith('data:image/')) {
           slide.addImage({
-            data: el.src,
+            data: resolvedSrc,
             x,
             y,
             w,
@@ -1200,7 +1308,10 @@ export async function pptxBytesToDeck(
     };
   }
 
-  const zip = await JSZip.loadAsync(bytes);
+  const JSZipMod = await import('jszip');
+  const JSZipCtor =
+    (JSZipMod as unknown as {default?: typeof JSZipMod}).default ?? JSZipMod;
+  const zip = await JSZipCtor.loadAsync(bytes);
   const slideEntries = Object.keys(zip.files)
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/i.test(name))
     .sort((a, b) => {
@@ -1543,12 +1654,12 @@ export async function pptxBytesToDeck(
   };
 }
 
-function hexToPdfRgb(hex: string) {
+function hexToRgbComponents(hex: string): [number, number, number] {
   const clean = stripHexHash(hex, '0F172A');
   const r = parseInt(clean.slice(0, 2), 16) / 255;
   const g = parseInt(clean.slice(2, 4), 16) / 255;
   const b = parseInt(clean.slice(4, 6), 16) / 255;
-  return rgb(r, g, b);
+  return [r, g, b];
 }
 
 function sanitizePdfText(str: string): string {
@@ -1586,7 +1697,16 @@ function wrapTextLines(text: string, maxChars: number): string[] {
 /**
  * Exports a PresentationDeck to a crisp PDF matching its 16:9 or 4:3 aspect ratio using pdf-lib.
  */
-export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array> {
+export async function deckToPdfBytes(
+  deck: PresentationDeck,
+  options?: DeckExportOptions,
+): Promise<Uint8Array> {
+  const {PDFDocument, rgb, StandardFonts} = await import('pdf-lib');
+  const hexToPdfRgb = (hex: string) => {
+    const [r, g, b] = hexToRgbComponents(hex);
+    return rgb(r, g, b);
+  };
+
   const pdf = await PDFDocument.create();
   pdf.setTitle(deck.title || 'Presentation');
   pdf.setProducer('eSZ OFFICE');
@@ -1600,8 +1720,15 @@ export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array
   const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique);
   const theme = getSlideTheme(deck.themeId);
 
-  for (let sIdx = 0; sIdx < deck.slides.length; sIdx += 1) {
-    const slide = deck.slides[sIdx];
+  const includeHiddenSlides = options?.includeHiddenSlides ?? true;
+  const includeHiddenElements = options?.includeHiddenElements ?? false;
+  const exportSlides = includeHiddenSlides
+    ? deck.slides
+    : deck.slides.filter((s) => !s.hidden);
+  const finalSlides = exportSlides.length > 0 ? exportSlides : deck.slides;
+
+  for (let sIdx = 0; sIdx < finalSlides.length; sIdx += 1) {
+    const slide = finalSlides[sIdx];
     const page = pdf.addPage([slideW, slideH]);
 
     // Background fill
@@ -1623,7 +1750,12 @@ export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array
       });
     }
 
-    for (const el of slide.elements) {
+    const flatElements = flattenElementsForExportInternal(
+      slide.elements,
+      includeHiddenElements,
+    );
+
+    for (const el of flatElements) {
       const pdfY = slideH - el.y - el.height;
 
       if (el.type === 'shape') {
@@ -1781,24 +1913,27 @@ export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array
             color: hexToPdfRgb('#475569'),
           });
         });
-      } else if (el.type === 'image' && el.src.startsWith('data:image/')) {
-        try {
-          const base64 = el.src.split(',')[1] ?? '';
-          const raw =
-            typeof Buffer !== 'undefined'
-              ? Uint8Array.from(Buffer.from(base64, 'base64'))
-              : Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-          const embedded = el.src.includes('image/png')
-            ? await pdf.embedPng(raw)
-            : await pdf.embedJpg(raw);
-          page.drawImage(embedded, {
-            x: el.x,
-            y: pdfY,
-            width: el.width,
-            height: el.height,
-          });
-        } catch {
-          // Skip unreadable image formats gracefully
+      } else if (el.type === 'image') {
+        const resolvedSrc = resolveDeckImageSource(el, deck.assets);
+        if (resolvedSrc.startsWith('data:image/')) {
+          try {
+            const base64 = resolvedSrc.split(',')[1] ?? '';
+            const raw =
+              typeof Buffer !== 'undefined'
+                ? Uint8Array.from(Buffer.from(base64, 'base64'))
+                : Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+            const embedded = resolvedSrc.includes('image/png')
+              ? await pdf.embedPng(raw)
+              : await pdf.embedJpg(raw);
+            page.drawImage(embedded, {
+              x: el.x,
+              y: pdfY,
+              width: el.width,
+              height: el.height,
+            });
+          } catch {
+            // Skip unreadable image formats gracefully
+          }
         }
       }
     }
@@ -1813,7 +1948,7 @@ export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array
       });
     }
     if (deck.master.showSlideNumbers) {
-      page.drawText(`${sIdx + 1} / ${deck.slides.length}`, {
+      page.drawText(`${sIdx + 1} / ${finalSlides.length}`, {
         x: slideW - 76,
         y: 16,
         size: 10,
@@ -1828,16 +1963,20 @@ export async function deckToPdfBytes(deck: PresentationDeck): Promise<Uint8Array
 
 export function buildPersistedSlidesMeta(deck: PresentationDeck): PersistedSlidesMeta {
   return {
-    version: 1,
-    deck,
+    version: CURRENT_SLIDES_SCHEMA_VERSION,
+    deck: {
+      ...deck,
+      schemaVersion: CURRENT_SLIDES_SCHEMA_VERSION,
+    },
   };
 }
 
 export function buildDeckPreviewText(deck: PresentationDeck): string {
   return deck.slides
     .map((s, idx) => {
-      const heading = s.elements.find((e): e is TextElement => e.type === 'text');
-      return `Slide ${idx + 1}: ${heading?.text.split('\n')[0] || 'Untitled'}`;
+      const flat = flattenElementsForExportInternal(s.elements, true);
+      const heading = flat.find((e): e is TextElement => e.type === 'text');
+      return `Slide ${idx + 1}: ${heading?.text.split('\n')[0] || s.name || 'Untitled'}`;
     })
     .join(' | ')
     .slice(0, 240);

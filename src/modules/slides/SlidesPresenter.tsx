@@ -33,9 +33,28 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
   initialIndex,
   onExit,
 }) => {
-  const [index, setIndex] = useState(
-    Math.max(0, Math.min(deck.slides.length - 1, initialIndex)),
-  );
+  // Skip hidden slides by default; fall back to all slides if every slide is marked hidden
+  const visibleSlides = useMemo(() => {
+    const shown = deck.slides.filter((s) => !s.hidden);
+    return shown.length > 0 ? shown : deck.slides;
+  }, [deck.slides]);
+
+  const resolvedInitialIndex = useMemo(() => {
+    const targetSlide = deck.slides[Math.max(0, Math.min(deck.slides.length - 1, initialIndex))];
+    if (!targetSlide) return 0;
+    const visIdx = visibleSlides.findIndex((s) => s.id === targetSlide.id);
+    if (visIdx >= 0) return visIdx;
+    // If starting from a hidden slide, jump to the nearest following visible slide
+    const origIdx = deck.slides.findIndex((s) => s.id === targetSlide.id);
+    const nextVisible = deck.slides.slice(origIdx + 1).find((s) => !s.hidden);
+    if (nextVisible) {
+      const idx = visibleSlides.findIndex((s) => s.id === nextVisible.id);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }, [deck.slides, initialIndex, visibleSlides]);
+
+  const [index, setIndex] = useState(resolvedInitialIndex);
   const [showPresenterPane, setShowPresenterPane] = useState(true);
   const [blackScreen, setBlackScreen] = useState(false);
   const [laserEnabled, setLaserEnabled] = useState(false);
@@ -52,17 +71,17 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
   const swipedRecentlyRef = useRef(false);
 
   const dims = useMemo(() => getSlideDimensions(deck.aspectRatio), [deck.aspectRatio]);
-  const currentSlide = deck.slides[index] ?? deck.slides[0];
-  const nextSlide = deck.slides[index + 1] ?? null;
+  const currentSlide = visibleSlides[index] ?? visibleSlides[0];
+  const nextSlide = visibleSlides[index + 1] ?? null;
 
   const goNext = useCallback(() => {
     setBlackScreen(false);
     setIndex((i) => {
-      const next = Math.min(deck.slides.length - 1, i + 1);
+      const next = Math.min(visibleSlides.length - 1, i + 1);
       if (next !== i) setAnimKey((k) => k + 1);
       return next;
     });
-  }, [deck.slides.length]);
+  }, [visibleSlides.length]);
 
   const goPrev = useCallback(() => {
     setBlackScreen(false);
@@ -128,7 +147,7 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
         setAnimKey((k) => k + 1);
       } else if (e.key === 'End') {
         e.preventDefault();
-        setIndex(deck.slides.length - 1);
+        setIndex(visibleSlides.length - 1);
         setAnimKey((k) => k + 1);
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
@@ -142,7 +161,7 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
     // Capture phase ensures Esc closes Presenter cleanly without triggering outer workspace shortcuts
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [deck.slides.length, goNext, goPrev, onExit]);
+  }, [visibleSlides.length, goNext, goPrev, onExit]);
 
   const requestFullscreen = () => {
     if (document.fullscreenElement) {
@@ -204,7 +223,7 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
             data-testid="slides-presenter-counter"
             className="font-mono text-xs tabular-nums text-slate-400"
           >
-            Slide {index + 1} / {deck.slides.length}
+            Slide {index + 1} / {visibleSlides.length}
           </span>
           <span className="hidden rounded border border-slate-700 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 sm:inline">
             {dims.aspectRatio}
@@ -342,10 +361,11 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
               <SlideSvgRenderer
                 slide={currentSlide}
                 slideIndex={index}
-                slideCount={deck.slides.length}
+                slideCount={visibleSlides.length}
                 themeId={deck.themeId}
                 aspectRatio={deck.aspectRatio}
                 master={deck.master}
+                assets={deck.assets}
               />
             </div>
           )}
@@ -371,10 +391,11 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
                   <SlideSvgRenderer
                     slide={nextSlide}
                     slideIndex={index + 1}
-                    slideCount={deck.slides.length}
+                    slideCount={visibleSlides.length}
                     themeId={deck.themeId}
                     aspectRatio={deck.aspectRatio}
                     master={deck.master}
+                    assets={deck.assets}
                   />
                 </div>
               ) : (
@@ -412,7 +433,7 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
           </button>
           <button
             type="button"
-            disabled={index >= deck.slides.length - 1}
+            disabled={index >= visibleSlides.length - 1}
             onClick={goNext}
             aria-label="Next slide"
             className="inline-flex h-8 items-center gap-1 rounded-md bg-orange-600 px-3 font-semibold text-white hover:bg-orange-500 disabled:opacity-40"
@@ -425,3 +446,5 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
     </div>
   );
 };
+
+export default SlidesPresenter;

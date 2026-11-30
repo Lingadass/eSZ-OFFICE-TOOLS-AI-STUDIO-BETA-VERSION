@@ -22,6 +22,10 @@ import {useThemeStore} from '../core/theme/useThemeStore';
 import type {ThemePreference} from '../core/types';
 import {useWorkspaceStore} from '../core/workspace/useWorkspaceStore';
 import {REPLAY_PDF_COACH_EVENT} from '../modules/pdf/pdfCommandBus';
+import {
+  REPLAY_SLIDES_COACH_EVENT,
+  SLIDES_COACH_DISMISSED_KEY,
+} from '../modules/slides/slidesCommandBus';
 import {REPLAY_INTRO_EVENT} from './AppIntroSplash';
 import {StorageStats} from './StorageStats';
 
@@ -396,6 +400,19 @@ export const SettingsView: React.FC = () => {
           >
             <Sparkles className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
             Replay PDF Editor Tips
+          </button>
+          <button
+            type="button"
+            data-testid="settings-replay-slides-coach"
+            onClick={async () => {
+              await setSetting(SLIDES_COACH_DISMISSED_KEY, false);
+              window.dispatchEvent(new CustomEvent(REPLAY_SLIDES_COACH_EVENT));
+              pushToast('Slides Editor first-run tips reset — open any presentation in Edit mode to view them.', 'info');
+            }}
+            className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+            Replay Slides Editor Tips
           </button>
           <Link
             to="/implementation-report"

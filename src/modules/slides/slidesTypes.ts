@@ -2,6 +2,7 @@ export const SLIDE_WIDTH = 960;
 export const SLIDE_HEIGHT = 540;
 export const SLIDE_INCH_W = 10;
 export const SLIDE_INCH_H = 5.625;
+export const CURRENT_SLIDES_SCHEMA_VERSION = 2;
 
 export type SlideAspectRatio = '16:9' | '4:3';
 
@@ -27,6 +28,15 @@ export type ShapeKind =
 
 export type SlideChartKind = 'bar' | 'line' | 'pie';
 
+export type SlideViewMode = 'normal' | 'sorter' | 'outline';
+
+export type SlideInspectorTab = 'properties' | 'layers';
+
+export interface SlideElementLink {
+  type: 'url' | 'slide';
+  value: string;
+}
+
 export interface SlideElementBase {
   id: string;
   x: number;
@@ -35,6 +45,16 @@ export interface SlideElementBase {
   height: number;
   rotation: number;
   opacity?: number;
+  name?: string;
+  locked?: boolean;
+  hidden?: boolean;
+  groupId?: string;
+  zIndex?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  altText?: string;
+  link?: SlideElementLink;
+  lockAspectRatio?: boolean;
 }
 
 export interface TextElement extends SlideElementBase {
@@ -71,6 +91,7 @@ export interface ShapeElement extends SlideElementBase {
 export interface ImageElement extends SlideElementBase {
   type: 'image';
   src: string;
+  assetId?: string;
   alt: string;
   cornerRadius?: number;
 }
@@ -95,12 +116,30 @@ export interface ChartElement extends SlideElementBase {
   colors: string[];
 }
 
+export interface GroupElement extends SlideElementBase {
+  type: 'group';
+  children: SlideElement[];
+}
+
 export type SlideElement =
   | TextElement
   | ShapeElement
   | ImageElement
   | TableElement
-  | ChartElement;
+  | ChartElement
+  | GroupElement;
+
+export interface SlideGuide {
+  id: string;
+  orientation: 'horizontal' | 'vertical';
+  position: number;
+}
+
+export interface SlideSection {
+  id: string;
+  name: string;
+  collapsed?: boolean;
+}
 
 export interface SlideItem {
   id: string;
@@ -109,6 +148,10 @@ export interface SlideItem {
   transition: SlideTransitionKind;
   notes: string;
   elements: SlideElement[];
+  hidden?: boolean;
+  sectionId?: string;
+  name?: string;
+  guides?: SlideGuide[];
 }
 
 export interface SlideMasterSettings {
@@ -124,6 +167,9 @@ export interface PresentationDeck {
   master: SlideMasterSettings;
   slides: SlideItem[];
   activeSlideId: string;
+  sections?: SlideSection[];
+  schemaVersion?: number;
+  assets?: Record<string, string>;
 }
 
 export interface SlideTheme {
@@ -152,8 +198,28 @@ export interface DeckTemplate {
 }
 
 export interface PersistedSlidesMeta {
-  version: 1;
+  version: 1 | 2;
   deck: PresentationDeck;
+}
+
+export interface SlidesFormatStyle {
+  sourceType: SlideElement['type'];
+  opacity?: number;
+  // Text style properties
+  fontFamily?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  align?: 'left' | 'center' | 'right';
+  color?: string;
+  fill?: string;
+  lineHeight?: number;
+  // Shape style properties
+  stroke?: string;
+  strokeWidth?: number;
+  cornerRadius?: number;
+  labelColor?: string;
 }
 
 export type SlideRibbonTab = 'home' | 'insert' | 'design' | 'transitions' | 'slideshow';

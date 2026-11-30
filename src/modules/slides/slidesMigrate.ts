@@ -1,0 +1,726 @@
+import {
+  CURRENT_SLIDES_SCHEMA_VERSION,
+  SLIDE_HEIGHT,
+  SLIDE_WIDTH,
+  type ChartElement,
+  type GroupElement,
+  type ImageElement,
+  type PresentationDeck,
+  type ShapeElement,
+  type ShapeKind,
+  type SlideAspectRatio,
+  type SlideChartKind,
+  type SlideElement,
+  type SlideElementLink,
+  type SlideGuide,
+  type SlideItem,
+  type SlideLayoutKind,
+  type SlideSection,
+  type SlideTransitionKind,
+  type TableElement,
+  type TextElement,
+} from './slidesTypes';
+import {createBlankDeck, createSlideUid, getSlideTheme} from './slidesPure';
+
+const VALID_LAYOUTS = new Set<SlideLayoutKind>([
+  'title',
+  'title-content',
+  'two-column',
+  'section',
+  'comparison',
+  'image-caption',
+  'blank',
+]);
+
+const VALID_TRANSITIONS = new Set<SlideTransitionKind>(['none', 'fade', 'slide', 'zoom']);
+
+const VALID_SHAPES = new Set<ShapeKind>([
+  'rect',
+  'rounded-rect',
+  'ellipse',
+  'triangle',
+  'arrow-right',
+  'diamond',
+  'line',
+]);
+
+const VALID_CHARTS = new Set<SlideChartKind>(['bar', 'line', 'pie']);
+
+const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+
+export interface MigrateDeckResult {
+  deck: PresentationDeck;
+  recoveredFromError: boolean;
+  migratedFromVersion: number;
+  warning?: string;
+}
+
+/**
+ * Strict URL allowlist for slide element links.
+ * Allows only http:, https:, and mailto: URLs; rejects javascript:, data:, vbscript:, file:, etc.
+ */
+export function sanitizeSlideLinkUrl(raw: string): string | null {
+  if (typeof raw !== 'string') return null;
+  // Strip ASCII control characters and surrounding whitespace
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      cleaned += raw[i];
+    }
+  }
+  cleaned = cleaned.trim();
+  if (!cleaned || cleaned.startsWith('//')) return null;
+
+  try {
+    const parsed = new URL(cleaned);
+    if (!SAFE_URL_PROTOCOLS.has(parsed.protocol.toLowerCase())) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeSlideElementLink(raw: unknown): SlideElementLink | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as {type?: unknown; value?: unknown};
+  if (candidate.type === 'url' && typeof candidate.value === 'string') {
+    const safeUrl = sanitizeSlideLinkUrl(candidate.value);
+    return safeUrl ? {type: 'url', value: safeUrl} : undefined;
+  }
+  if (candidate.type === 'slide' && typeof candidate.value === 'string') {
+    const slideRef = candidate.value.trim();
+    return slideRef ? {type: 'slide', value: slideRef.slice(0, 128)} : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Sanitizes pasted text by stripping null bytes, unsafe control characters,
+ * and basic HTML script/tag noise while preserving Unicode, Tamil, and newlines.
+ */
+export function sanitizePastedText(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  let out = raw.replace(/\r\n?/g, '\n');
+  // Strip script/style blocks completely if HTML was pasted as text
+  out = out.replace(/<\s*(script|style)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '');
+  let cleaned = '';
+  for (let i = 0; i < out.length; i += 1) {
+    const code = out.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) {
+      cleaned += out[i];
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Deterministic, fast 64-bit content hash for deduplicating embedded data URLs in `deck.assets`.
+ */
+export function hashAssetDataUrl(dataUrl: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < dataUrl.length; i += 1) {
+    const ch = dataUrl.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, '0');
+  const part2 = (h2 >>> 0).toString(16).padStart(8, '0');
+  return `asset_${part1}${part2}_${dataUrl.length}`;
+}
+
+export function registerDeckAsset(
+  existingAssets: Record<string, string> | undefined,
+  dataUrl: string,
+): {assetId: string; assets: Record<string, string>} {
+  const assetId = hashAssetDataUrl(dataUrl);
+  const current = existingAssets ?? {};
+  if (current[assetId] === dataUrl) {
+    return {assetId, assets: current};
+  }
+  return {
+    assetId,
+    assets: {
+      ...current,
+      [assetId]: dataUrl,
+    },
+  };
+}
+
+export function resolveImageSrc(
+  el: Pick<ImageElement, 'src' | 'assetId'>,
+  assets?: Record<string, string>,
+): string {
+  if (el.assetId && assets && typeof assets[el.assetId] === 'string' && assets[el.assetId]) {
+    return assets[el.assetId];
+  }
+  return typeof el.src === 'string' ? el.src : '';
+}
+
+function asFiniteNumber(val: unknown, fallback: number, min?: number, max?: number): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+  const clampedMin = min !== undefined ? Math.max(min, n) : n;
+  return max !== undefined ? Math.min(max, clampedMin) : clampedMin;
+}
+
+function asColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (!trimmed) return fallback;
+  if (trimmed === 'transparent') return 'transparent';
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) return trimmed;
+  if (/^rgba?\(\s*\d+(\s*,\s*\d+){2}(\s*,\s*[\d.]+)?\s*\)$/i.test(trimmed)) return trimmed;
+  return fallback;
+}
+
+function asOptionalString(val: unknown, maxLen = 512): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed ? trimmed.slice(0, maxLen) : undefined;
+}
+
+function isSafeImageDataUrl(src: string): boolean {
+  if (!src) return false;
+  return /^data:image\/(png|jpe?g|webp|gif|bmp|svg\+xml);base64,/i.test(src.trim());
+}
+
+function defaultElementName(type: SlideElement['type'], index: number): string {
+  const labels: Record<SlideElement['type'], string> = {
+    text: 'Text',
+    shape: 'Shape',
+    image: 'Image',
+    table: 'Table',
+    chart: 'Chart',
+    group: 'Group',
+  };
+  return `${labels[type]} ${index + 1}`;
+}
+
+function migrateElement(
+  raw: unknown,
+  index: number,
+  assets: Record<string, string>,
+  depth = 0,
+): SlideElement | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawType = obj.type;
+  if (
+    rawType !== 'text' &&
+    rawType !== 'shape' &&
+    rawType !== 'image' &&
+    rawType !== 'table' &&
+    rawType !== 'chart' &&
+    rawType !== 'group'
+  ) {
+    return null;
+  }
+
+  const id =
+    typeof obj.id === 'string' && obj.id.trim().length > 0
+      ? obj.id.trim()
+      : createSlideUid(rawType.slice(0, 3));
+  const x = asFiniteNumber(obj.x, 80, -4000, 8000);
+  const y = asFiniteNumber(obj.y, 80, -4000, 8000);
+  const width = asFiniteNumber(obj.width, 200, 8, 8000);
+  const height = asFiniteNumber(obj.height, 80, 4, 8000);
+  const rotation = asFiniteNumber(obj.rotation, 0, -3600, 3600);
+  const opacity =
+    obj.opacity !== undefined ? asFiniteNumber(obj.opacity, 1, 0, 1) : undefined;
+  const name = asOptionalString(obj.name, 120) ?? defaultElementName(rawType, index);
+  const locked = typeof obj.locked === 'boolean' ? obj.locked : undefined;
+  const hidden = typeof obj.hidden === 'boolean' ? obj.hidden : undefined;
+  const groupId = asOptionalString(obj.groupId, 120);
+  const flipX = typeof obj.flipX === 'boolean' ? obj.flipX : undefined;
+  const flipY = typeof obj.flipY === 'boolean' ? obj.flipY : undefined;
+  const altText = asOptionalString(obj.altText, 400);
+  const link = sanitizeSlideElementLink(obj.link);
+  const lockAspectRatio =
+    typeof obj.lockAspectRatio === 'boolean' ? obj.lockAspectRatio : undefined;
+
+  const base = {
+    id,
+    x,
+    y,
+    width,
+    height,
+    rotation,
+    ...(opacity !== undefined ? {opacity} : {}),
+    name,
+    ...(locked ? {locked} : {}),
+    ...(hidden ? {hidden} : {}),
+    ...(groupId ? {groupId} : {}),
+    zIndex: index,
+    ...(flipX ? {flipX} : {}),
+    ...(flipY ? {flipY} : {}),
+    ...(altText ? {altText} : {}),
+    ...(link ? {link} : {}),
+    ...(lockAspectRatio ? {lockAspectRatio} : {}),
+  };
+
+  if (rawType === 'text') {
+    const role =
+      obj.role === 'title' ||
+      obj.role === 'subtitle' ||
+      obj.role === 'body' ||
+      obj.role === 'caption'
+        ? obj.role
+        : undefined;
+    const align =
+      obj.align === 'left' || obj.align === 'center' || obj.align === 'right'
+        ? obj.align
+        : 'left';
+    const listStyle =
+      obj.listStyle === 'none' || obj.listStyle === 'bullet' || obj.listStyle === 'numbered'
+        ? obj.listStyle
+        : undefined;
+
+    const el: TextElement = {
+      ...base,
+      type: 'text',
+      text: typeof obj.text === 'string' ? obj.text : '',
+      fontFamily: asOptionalString(obj.fontFamily, 80) ?? 'DM Sans',
+      fontSize: asFiniteNumber(obj.fontSize, 20, 6, 240),
+      ...(typeof obj.bold === 'boolean' ? {bold: obj.bold} : {}),
+      ...(typeof obj.italic === 'boolean' ? {italic: obj.italic} : {}),
+      ...(typeof obj.underline === 'boolean' ? {underline: obj.underline} : {}),
+      align,
+      color: asColor(obj.color, '#0F172A'),
+      ...(obj.fill !== undefined ? {fill: asColor(obj.fill, 'transparent')} : {}),
+      ...(obj.padding !== undefined ? {padding: asFiniteNumber(obj.padding, 4, 0, 80)} : {}),
+      ...(obj.lineHeight !== undefined
+        ? {lineHeight: asFiniteNumber(obj.lineHeight, 1.35, 0.8, 4)}
+        : {}),
+      ...(listStyle ? {listStyle} : {}),
+      ...(role ? {role} : {}),
+      ...(typeof obj.autoShrink === 'boolean' ? {autoShrink: obj.autoShrink} : {}),
+      ...(typeof obj.originalFontSize === 'number' && Number.isFinite(obj.originalFontSize)
+        ? {originalFontSize: obj.originalFontSize}
+        : {}),
+      ...(typeof obj.hasOverflow === 'boolean' ? {hasOverflow: obj.hasOverflow} : {}),
+    };
+    return el;
+  }
+
+  if (rawType === 'shape') {
+    const shapeKind: ShapeKind =
+      typeof obj.shapeKind === 'string' && VALID_SHAPES.has(obj.shapeKind as ShapeKind)
+        ? (obj.shapeKind as ShapeKind)
+        : 'rect';
+    const el: ShapeElement = {
+      ...base,
+      type: 'shape',
+      shapeKind,
+      fill: asColor(obj.fill, '#1D4ED8'),
+      stroke: asColor(obj.stroke, 'transparent'),
+      strokeWidth: asFiniteNumber(obj.strokeWidth, 0, 0, 32),
+      ...(obj.cornerRadius !== undefined
+        ? {cornerRadius: asFiniteNumber(obj.cornerRadius, 0, 0, 200)}
+        : {}),
+      ...(typeof obj.label === 'string' ? {label: obj.label} : {}),
+      ...(obj.labelColor !== undefined ? {labelColor: asColor(obj.labelColor, '#FFFFFF')} : {}),
+    };
+    return el;
+  }
+
+  if (rawType === 'image') {
+    const rawSrc = typeof obj.src === 'string' ? obj.src : '';
+    const existingAssetId = asOptionalString(obj.assetId, 120);
+    let assetId = existingAssetId;
+    let src = rawSrc;
+
+    if (rawSrc && isSafeImageDataUrl(rawSrc)) {
+      const hash = hashAssetDataUrl(rawSrc);
+      assets[hash] = rawSrc;
+      assetId = hash;
+      src = '';
+    } else if (existingAssetId && assets[existingAssetId]) {
+      src = '';
+    } else if (rawSrc && !isSafeImageDataUrl(rawSrc)) {
+      // Keep non-data-url safe only if http/https is NOT injected (offline app: blank out unsafe schemes)
+      src = rawSrc.startsWith('/assets/') ? rawSrc : '';
+    }
+
+    const alt = asOptionalString(obj.alt, 300) ?? altText ?? 'Slide image';
+    const el: ImageElement = {
+      ...base,
+      type: 'image',
+      src,
+      ...(assetId ? {assetId} : {}),
+      alt,
+      ...(altText ? {altText} : {altText: alt}),
+      ...(obj.cornerRadius !== undefined
+        ? {cornerRadius: asFiniteNumber(obj.cornerRadius, 0, 0, 200)}
+        : {}),
+    };
+    return el;
+  }
+
+  if (rawType === 'table') {
+    const rawRows = Array.isArray(obj.rows) ? obj.rows : [];
+    const rows: string[][] = rawRows
+      .filter((r): r is unknown[] => Array.isArray(r))
+      .map((r) => r.map((cell) => (typeof cell === 'string' ? cell : String(cell ?? ''))));
+    const safeRows =
+      rows.length > 0 && rows[0].length > 0
+        ? rows
+        : [
+            ['Column 1', 'Column 2'],
+            ['Cell 1', 'Cell 2'],
+          ];
+    const el: TableElement = {
+      ...base,
+      type: 'table',
+      rows: safeRows,
+      headerBg: asColor(obj.headerBg, '#1D4ED8'),
+      headerColor: asColor(obj.headerColor, '#FFFFFF'),
+      cellBg: asColor(obj.cellBg, '#F8FAFC'),
+      cellColor: asColor(obj.cellColor, '#0F172A'),
+      borderColor: asColor(obj.borderColor, '#CBD5E1'),
+      fontSize: asFiniteNumber(obj.fontSize, 14, 8, 48),
+    };
+    return el;
+  }
+
+  if (rawType === 'chart') {
+    const chartKind: SlideChartKind =
+      typeof obj.chartKind === 'string' && VALID_CHARTS.has(obj.chartKind as SlideChartKind)
+        ? (obj.chartKind as SlideChartKind)
+        : 'bar';
+    const labels = Array.isArray(obj.labels)
+      ? obj.labels.map((l, i) => (typeof l === 'string' ? l : `Item ${i + 1}`))
+      : ['Q1', 'Q2', 'Q3'];
+    const values = Array.isArray(obj.values)
+      ? obj.values.map((v) => asFiniteNumber(v, 0))
+      : [20, 40, 60];
+    const colors = Array.isArray(obj.colors)
+      ? obj.colors.map((c) => asColor(c, '#1D4ED8'))
+      : ['#1D4ED8', '#0284C7', '#0F766E'];
+    const el: ChartElement = {
+      ...base,
+      type: 'chart',
+      chartKind,
+      title: typeof obj.title === 'string' ? obj.title : 'Chart',
+      labels: labels.length > 0 ? labels : ['A'],
+      values: values.length > 0 ? values : [10],
+      colors: colors.length > 0 ? colors : ['#1D4ED8'],
+    };
+    return el;
+  }
+
+  // GroupElement (guard max nesting depth to prevent pathological recursion)
+  if (depth >= 8) return null;
+  const rawChildren = Array.isArray(obj.children) ? obj.children : [];
+  const children = rawChildren
+    .map((child, childIdx) => migrateElement(child, childIdx, assets, depth + 1))
+    .filter((child): child is SlideElement => child !== null);
+
+  if (children.length === 0) return null;
+
+  const group: GroupElement = {
+    ...base,
+    type: 'group',
+    children,
+  };
+  return group;
+}
+
+function migrateGuides(raw: unknown): SlideGuide[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const guides: SlideGuide[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const orientation =
+      obj.orientation === 'horizontal' || obj.orientation === 'vertical'
+        ? obj.orientation
+        : null;
+    if (!orientation) continue;
+    const maxPos = orientation === 'vertical' ? SLIDE_WIDTH : SLIDE_HEIGHT * 2;
+    const position = asFiniteNumber(obj.position, 0, 0, maxPos);
+    const id = asOptionalString(obj.id, 80) ?? createSlideUid('guide');
+    guides.push({id, orientation, position});
+  }
+  return guides.length > 0 ? guides : undefined;
+}
+
+function migrateSections(raw: unknown): SlideSection[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const seen = new Set<string>();
+  const sections: SlideSection[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const id = asOptionalString(obj.id, 80) ?? createSlideUid('sec');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    sections.push({
+      id,
+      name: asOptionalString(obj.name, 120) ?? 'Section',
+      ...(typeof obj.collapsed === 'boolean' ? {collapsed: obj.collapsed} : {}),
+    });
+  }
+  return sections.length > 0 ? sections : undefined;
+}
+
+/**
+ * Migrates any saved Slides deck (v1, unversioned, partial, or corrupt) into a valid v2
+ * PresentationDeck. Never throws; on corrupt data falls back to a clean blank deck with
+ * `recoveredFromError: true` and a user-facing warning message. Idempotent by design.
+ */
+export function migrateDeck(raw: unknown, fallbackTitle = 'Untitled Presentation'): MigrateDeckResult {
+  try {
+    if (!raw || typeof raw !== 'object') {
+      const blank = createBlankDeck(fallbackTitle);
+      return {
+        deck: {...blank, schemaVersion: CURRENT_SLIDES_SCHEMA_VERSION, assets: {}},
+        recoveredFromError: true,
+        migratedFromVersion: 0,
+        warning: 'The saved presentation data was unreadable. Recovered with a clean blank deck.',
+      };
+    }
+
+    // Unwrap PersistedSlidesMeta wrapper if passed directly
+    const root = raw as Record<string, unknown>;
+    const unwrapped =
+      root.deck && typeof root.deck === 'object' ? (root.deck as Record<string, unknown>) : root;
+
+    const migratedFromVersion =
+      typeof unwrapped.schemaVersion === 'number'
+        ? unwrapped.schemaVersion
+        : typeof root.version === 'number'
+          ? root.version
+          : 1;
+
+    const themeId =
+      typeof unwrapped.themeId === 'string' && unwrapped.themeId.trim()
+        ? getSlideTheme(unwrapped.themeId).id
+        : 'executive-slate';
+    const theme = getSlideTheme(themeId);
+
+    const aspectRatio: SlideAspectRatio = unwrapped.aspectRatio === '4:3' ? '4:3' : '16:9';
+    const title = asOptionalString(unwrapped.title, 200) ?? fallbackTitle;
+
+    const rawMaster =
+      unwrapped.master && typeof unwrapped.master === 'object'
+        ? (unwrapped.master as Record<string, unknown>)
+        : {};
+    const master = {
+      footerText: typeof rawMaster.footerText === 'string' ? rawMaster.footerText : 'eSZ OFFICE',
+      showSlideNumbers:
+        typeof rawMaster.showSlideNumbers === 'boolean' ? rawMaster.showSlideNumbers : true,
+      showAccentBar:
+        typeof rawMaster.showAccentBar === 'boolean' ? rawMaster.showAccentBar : true,
+    };
+
+    // Preserve valid existing assets
+    const assets: Record<string, string> = {};
+    if (unwrapped.assets && typeof unwrapped.assets === 'object') {
+      for (const [k, v] of Object.entries(unwrapped.assets as Record<string, unknown>)) {
+        if (typeof v === 'string' && isSafeImageDataUrl(v)) {
+          assets[k] = v;
+        }
+      }
+    }
+
+    const sections = migrateSections(unwrapped.sections);
+    const validSectionIds = new Set((sections ?? []).map((s) => s.id));
+
+    const rawSlides = Array.isArray(unwrapped.slides) ? unwrapped.slides : [];
+    const slides: SlideItem[] = [];
+    const seenSlideIds = new Set<string>();
+
+    for (const rawSlide of rawSlides) {
+      if (!rawSlide || typeof rawSlide !== 'object') continue;
+      const sObj = rawSlide as Record<string, unknown>;
+      let slideId = asOptionalString(sObj.id, 120) ?? createSlideUid('slide');
+      if (seenSlideIds.has(slideId)) {
+        slideId = createSlideUid('slide');
+      }
+      seenSlideIds.add(slideId);
+
+      const layout: SlideLayoutKind =
+        typeof sObj.layout === 'string' && VALID_LAYOUTS.has(sObj.layout as SlideLayoutKind)
+          ? (sObj.layout as SlideLayoutKind)
+          : 'blank';
+      const transition: SlideTransitionKind =
+        typeof sObj.transition === 'string' &&
+        VALID_TRANSITIONS.has(sObj.transition as SlideTransitionKind)
+          ? (sObj.transition as SlideTransitionKind)
+          : 'none';
+      const background = asColor(sObj.background, theme.background);
+      const notes = typeof sObj.notes === 'string' ? sObj.notes : '';
+      const rawEls = Array.isArray(sObj.elements) ? sObj.elements : [];
+      const elements: SlideElement[] = [];
+      for (let idx = 0; idx < rawEls.length; idx += 1) {
+        const migrated = migrateElement(rawEls[idx], elements.length, assets, 0);
+        if (migrated) {
+          elements.push({...migrated, zIndex: elements.length});
+        }
+      }
+
+      const sectionId =
+        typeof sObj.sectionId === 'string' && validSectionIds.has(sObj.sectionId)
+          ? sObj.sectionId
+          : undefined;
+      const guides = migrateGuides(sObj.guides);
+      const name = asOptionalString(sObj.name, 120);
+
+      slides.push({
+        id: slideId,
+        layout,
+        background,
+        transition,
+        notes,
+        elements,
+        ...(sObj.hidden === true ? {hidden: true} : {}),
+        ...(sectionId ? {sectionId} : {}),
+        ...(name ? {name} : {}),
+        ...(guides ? {guides} : {}),
+      });
+    }
+
+    if (slides.length === 0) {
+      const blank = createBlankDeck(title, themeId);
+      const normalized = migrateDeck(
+        {...blank, schemaVersion: CURRENT_SLIDES_SCHEMA_VERSION},
+        title,
+      );
+      return {
+        deck: normalized.deck,
+        recoveredFromError: true,
+        migratedFromVersion,
+        warning: 'The presentation contained no valid slides. Recovered with a starter slide.',
+      };
+    }
+
+    const activeSlideId =
+      typeof unwrapped.activeSlideId === 'string' &&
+      slides.some((s) => s.id === unwrapped.activeSlideId)
+        ? unwrapped.activeSlideId
+        : slides[0].id;
+
+    // Garbage-collect unreferenced assets so deck.assets stays lean and deterministic
+    const usedAssetIds = new Set<string>();
+    const collectAssets = (els: SlideElement[]) => {
+      for (const el of els) {
+        if (el.type === 'image' && el.assetId) {
+          usedAssetIds.add(el.assetId);
+        } else if (el.type === 'group') {
+          collectAssets(el.children);
+        }
+      }
+    };
+    for (const s of slides) collectAssets(s.elements);
+
+    const prunedAssets: Record<string, string> = {};
+    for (const id of usedAssetIds) {
+      if (assets[id]) prunedAssets[id] = assets[id];
+    }
+
+    const deck: PresentationDeck = {
+      title,
+      themeId,
+      aspectRatio,
+      master,
+      slides,
+      activeSlideId,
+      ...(sections ? {sections} : {}),
+      schemaVersion: CURRENT_SLIDES_SCHEMA_VERSION,
+      assets: prunedAssets,
+    };
+
+    return {
+      deck,
+      recoveredFromError: false,
+      migratedFromVersion,
+    };
+  } catch {
+    const blank = createBlankDeck(fallbackTitle);
+    return {
+      deck: {...blank, schemaVersion: CURRENT_SLIDES_SCHEMA_VERSION, assets: {}},
+      recoveredFromError: true,
+      migratedFromVersion: 0,
+      warning: 'An error occurred while reading this presentation. Recovered with a clean deck.',
+    };
+  }
+}
+
+/**
+ * Recursively projects GroupElement children into flat slide-space elements for
+ * PPTX/PDF export and text previews, honoring visibility flags.
+ */
+export function flattenSlideElementsForExport(
+  elements: SlideElement[],
+  opts?: {includeHidden?: boolean},
+  offsetX = 0,
+  offsetY = 0,
+  parentRotation = 0,
+  parentOpacity = 1,
+): Exclude<SlideElement, GroupElement>[] {
+  const includeHidden = opts?.includeHidden ?? false;
+  const out: Exclude<SlideElement, GroupElement>[] = [];
+
+  for (const el of elements) {
+    if (!includeHidden && el.hidden) continue;
+    const effectiveOpacity = (el.opacity ?? 1) * parentOpacity;
+
+    if (el.type === 'group') {
+      const groupCx = offsetX + el.x + el.width / 2;
+      const groupCy = offsetY + el.y + el.height / 2;
+      const rad = ((el.rotation || 0) * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+
+      for (const child of el.children) {
+        if (!includeHidden && child.hidden) continue;
+        // Child position is in group-local coordinates relative to (el.x, el.y)
+        const childLocalCx = child.x + child.width / 2 - el.width / 2;
+        const childLocalCy = child.y + child.height / 2 - el.height / 2;
+        const rotCx = groupCx + childLocalCx * cos - childLocalCy * sin;
+        const rotCy = groupCy + childLocalCx * sin + childLocalCy * cos;
+        const worldX = rotCx - child.width / 2;
+        const worldY = rotCy - child.height / 2;
+
+        const projectedChild: SlideElement = {
+          ...child,
+          x: worldX,
+          y: worldY,
+          rotation: ((child.rotation || 0) + (el.rotation || 0) + parentRotation) % 360,
+          opacity: (child.opacity ?? 1) * effectiveOpacity,
+        };
+
+        if (projectedChild.type === 'group') {
+          out.push(
+            ...flattenSlideElementsForExport(
+              [projectedChild],
+              opts,
+              0,
+              0,
+              0,
+              1,
+            ),
+          );
+        } else {
+          out.push(projectedChild);
+        }
+      }
+      continue;
+    }
+
+    out.push({
+      ...el,
+      x: el.x + offsetX,
+      y: el.y + offsetY,
+      rotation: ((el.rotation || 0) + parentRotation) % 360,
+      ...(effectiveOpacity !== 1 ? {opacity: effectiveOpacity} : {}),
+    });
+  }
+
+  return out;
+}

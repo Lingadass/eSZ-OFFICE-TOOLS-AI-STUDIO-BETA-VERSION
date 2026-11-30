@@ -1,5 +1,6 @@
-import React, {useEffect, useState} from 'react';
-import {Download, FileText, Image as ImageIcon, LayoutTemplate, Wand2, X} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {AlertTriangle, Download, FileText, Image as ImageIcon, LayoutTemplate, Wand2, X} from 'lucide-react';
+import {usePdfModalA11y} from '../pdf/usePdfModalA11y';
 import {DECK_TEMPLATES, parseOutlineToSlides} from './slidesPure';
 import type {
   SlideChartKind,
@@ -7,10 +8,20 @@ import type {
   SlideMasterSettings,
 } from './slidesTypes';
 
+export interface SlidesConfirmSpec {
+  title: string;
+  body: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void;
+}
+
 interface SlidesDialogsProps {
   openDialog: SlideDialogKind;
+  confirmSpec?: SlidesConfirmSpec | null;
   defaultChartKind: SlideChartKind;
   deckTitle: string;
+  hiddenSlideCount?: number;
   master: SlideMasterSettings;
   onClose: () => void;
   onApplyTemplate: (templateId: string) => void;
@@ -23,7 +34,11 @@ interface SlidesDialogsProps {
   }) => void;
   onCreateTable: (rows: number, cols: number) => void;
   onUpdateMaster: (patch: Partial<SlideMasterSettings>) => void;
-  onExportFormat: (format: 'pptx' | 'pdf' | 'png', destination: 'device' | 'vault') => void;
+  onExportFormat: (
+    format: 'pptx' | 'pdf' | 'png',
+    destination: 'device' | 'vault',
+    opts?: {includeHiddenSlides?: boolean},
+  ) => void;
 }
 
 const SAMPLE_OUTLINE = `# Q4 Offline Suite Launch
@@ -44,8 +59,10 @@ const SAMPLE_OUTLINE = `# Q4 Offline Suite Launch
 
 export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
   openDialog,
+  confirmSpec = null,
   defaultChartKind,
   deckTitle,
+  hiddenSlideCount = 0,
   master,
   onClose,
   onApplyTemplate,
@@ -55,8 +72,10 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
   onUpdateMaster,
   onExportFormat,
 }) => {
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const [outlineText, setOutlineText] = useState(SAMPLE_OUTLINE);
   const [replaceAll, setReplaceAll] = useState(false);
+  const [includeHiddenSlides, setIncludeHiddenSlides] = useState(false);
 
   const [chartKind, setChartKind] = useState<SlideChartKind>(defaultChartKind);
   const [chartTitle, setChartTitle] = useState('Quarterly Performance');
@@ -81,6 +100,74 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
     setShowAccentDraft(master.showAccentBar);
   }, [master, openDialog]);
 
+  const isOpen = Boolean(openDialog || confirmSpec);
+  usePdfModalA11y({open: isOpen, onClose});
+  useEffect(() => {
+    if (isOpen) modalRef.current?.focus();
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  if (confirmSpec) {
+    return (
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={confirmSpec.title}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div
+          ref={modalRef}
+          tabIndex={-1}
+          className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex items-start gap-3 px-5 pt-5 pb-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                {confirmSpec.title}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                {confirmSpec.body}
+              </p>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Tip: You can still revert this action with Undo (Ctrl+Z).
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                confirmSpec.onConfirm();
+                onClose();
+              }}
+              className={`rounded-lg px-4 py-1.5 text-xs font-semibold text-white ${
+                confirmSpec.danger
+                  ? 'bg-rose-600 hover:bg-rose-700'
+                  : 'bg-orange-600 hover:bg-orange-700'
+              }`}
+            >
+              {confirmSpec.confirmLabel ?? 'Continue'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!openDialog) return null;
 
   const previewSlideCount = parseOutlineToSlides(outlineText).length;
@@ -104,7 +191,11 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+      <div
+        ref={modalRef}
+        tabIndex={-1}
+        className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none dark:border-slate-800 dark:bg-slate-900"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
           <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
             {titleMap[openDialog]}
@@ -409,6 +500,16 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 All conversions run locally on your device. Choose an output format and destination.
               </p>
+              {hiddenSlideCount > 0 && (
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={includeHiddenSlides}
+                    onChange={(e) => setIncludeHiddenSlides(e.target.checked)}
+                  />
+                  Include {hiddenSlideCount} hidden slide{hiddenSlideCount === 1 ? '' : 's'} in PPTX / PDF export
+                </label>
+              )}
               {(
                 [
                   {
@@ -446,7 +547,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onExportFormat(fmt, 'device');
+                        onExportFormat(fmt, 'device', {includeHiddenSlides});
                         onClose();
                       }}
                       className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
@@ -457,7 +558,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onExportFormat(fmt, 'vault');
+                          onExportFormat(fmt, 'vault', {includeHiddenSlides});
                           onClose();
                         }}
                         className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
@@ -475,3 +576,5 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
     </div>
   );
 };
+
+export default SlidesDialogs;

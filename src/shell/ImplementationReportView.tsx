@@ -81,6 +81,19 @@ const PDF_PHASES: ReportPhase[] = [
   },
 ];
 
+const SLIDES_PHASES: ReportPhase[] = [
+  {
+    id: 'Phase S0',
+    title: 'Slides Foundations: Model v2, Editing Core & Structure',
+    status: 'Complete',
+    highlights: [
+      'Schema v2 model & resilient migrateDeck() with deduplicated image asset registry (deck.assets + assetId), GroupElement container, hidden slides/elements, collapsible Sections, user guides, altText, and strict http:/https:/mailto: link sanitization.',
+      'Command-based 120-step diff Undo/Redo store (useSlidesStore) with 800 ms coalescing, 5-second IndexedDB recovery autosave, and atomic verified PPTX saves (temp meta round-trip + ZIP PK verification).',
+      'Multi-select Konva canvas with marquee selection, smart snapping + equal-spacing hints + ruler guides, Align/Distribute/Match Size, Group/Ungroup, Layers panel drag-reorder, Slide Sorter Grid, Editable Outline view, Floating Mini-Toolbar, Context Menu, Ctrl+K Command Palette actions, Mobile Bottom Sheet, Coach Marks, per-pane ErrorBoundaries, and dynamic import code-splitting for pptxgenjs/jszip/pdf-lib.',
+    ],
+  },
+];
+
 const SUITE_MODULES = [
   {
     name: 'Docs (.docx / .md / .txt)',
@@ -91,8 +104,8 @@ const SUITE_MODULES = [
     details: 'Multi-sheet grid with 40+ Excel formula functions, sorting/filtering, CSV/XLSX import & export via SheetJS, and cell formatting.',
   },
   {
-    name: 'Slides (.pptx)',
-    details: 'Konva vector slide studio with shapes, images, text boxes, presenter view, and native PowerPoint .pptx export via PptxGenJS.',
+    name: 'Slides (.pptx) — Phase S0 Foundations',
+    details: 'Multi-select Konva studio with smart snapping, grouping, Layers panel, Slide Sorter & Outline views, collapsible sections, diff Undo/Redo, atomic recovery, and lazy-loaded PPTX/PDF export.',
   },
   {
     name: 'Offline Vault & PWA',
@@ -192,6 +205,47 @@ export const ImplementationReportView: React.FC = () => (
               {phase.highlights.map((item) => (
                 <li key={item} className="flex items-start gap-2">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-blue-600 dark:bg-blue-400" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+    </section>
+
+    {/* Slides Editing Phase S0 */}
+    <section className="space-y-3">
+      <div className="flex items-center gap-2">
+        <Sparkles className="h-4.5 w-4.5 text-orange-600 dark:text-orange-400" />
+        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+          Slides Editing Roadmap (Phase S0)
+        </h2>
+      </div>
+      <div className="space-y-3">
+        {SLIDES_PHASES.map((phase) => (
+          <article
+            key={phase.id}
+            className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-orange-800 dark:bg-orange-950 dark:text-orange-300">
+                  {phase.id}
+                </span>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {phase.title}
+                </h3>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {phase.status}
+              </span>
+            </div>
+            <ul className="mt-3 space-y-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {phase.highlights.map((item) => (
+                <li key={item} className="flex items-start gap-2">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-orange-600 dark:bg-orange-400" />
                   <span>{item}</span>
                 </li>
               ))}

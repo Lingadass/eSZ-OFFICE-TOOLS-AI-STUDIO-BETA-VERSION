@@ -11,14 +11,19 @@ import {
   Copy,
   Download,
   FileText,
+  Grid,
+  Group,
   Image as ImageIcon,
   Italic,
+  LayoutGrid,
   LayoutTemplate,
   Layers,
   List,
   ListOrdered,
+  Magnet,
   Minus,
   MonitorPlay,
+  Paintbrush,
   Palette,
   Play,
   Plus,
@@ -34,6 +39,7 @@ import {
   Type,
   Underline,
   Undo2,
+  Ungroup,
   Wand2,
 } from 'lucide-react';
 import {SLIDE_THEMES} from './slidesPure';
@@ -48,6 +54,7 @@ import {
   type SlideLayoutKind,
   type SlideRibbonTab,
   type SlideTransitionKind,
+  type SlideViewMode,
 } from './slidesTypes';
 
 interface SlidesRibbonProps {
@@ -62,6 +69,17 @@ interface SlidesRibbonProps {
   slideTransition: SlideTransitionKind;
   slideBackground: string;
   selectedElement: SlideElement | null;
+  selectedCount?: number;
+  viewMode?: SlideViewMode;
+  snapEnabled?: boolean;
+  showGuides?: boolean;
+  formatPainterActive?: boolean;
+  onChangeViewMode?: (mode: SlideViewMode) => void;
+  onToggleSnap?: () => void;
+  onToggleGuides?: () => void;
+  onToggleFormatPainter?: () => void;
+  onGroupSelection?: () => void;
+  onUngroupSelection?: () => void;
   onSave: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -163,6 +181,17 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   slideTransition,
   slideBackground,
   selectedElement,
+  selectedCount = selectedElement ? 1 : 0,
+  viewMode = 'normal',
+  snapEnabled = true,
+  showGuides = true,
+  formatPainterActive = false,
+  onChangeViewMode,
+  onToggleSnap,
+  onToggleGuides,
+  onToggleFormatPainter,
+  onGroupSelection,
+  onUngroupSelection,
   onSave,
   onUndo,
   onRedo,
@@ -261,6 +290,36 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {onChangeViewMode && (
+            <div
+              role="group"
+              aria-label="Slide view mode"
+              className="hidden items-center rounded-md border border-slate-200 bg-slate-50 p-0.5 sm:inline-flex dark:border-slate-700 dark:bg-slate-950"
+            >
+              {(
+                [
+                  ['normal', 'Normal', MonitorPlay],
+                  ['sorter', 'Sorter', LayoutGrid],
+                  ['outline', 'Outline', FileText],
+                ] as const
+              ).map(([mode, lbl, Icon]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={viewMode === mode}
+                  onClick={() => onChangeViewMode(mode)}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[11px] font-semibold transition-colors ${
+                    viewMode === mode
+                      ? 'bg-white text-orange-700 shadow-xs dark:bg-slate-800 dark:text-orange-300'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  <span>{lbl}</span>
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => onStartPresent(false)}
@@ -464,37 +523,90 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               <ToolBtn onClick={onAddText} title="Insert Text Box" label="Text">
                 <Type className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
               </ToolBtn>
+              {onToggleFormatPainter && (
+                <ToolBtn
+                  disabled={!selectedElement && !formatPainterActive}
+                  active={formatPainterActive}
+                  onClick={onToggleFormatPainter}
+                  title="Format Painter: copy style to next clicked object"
+                >
+                  <Paintbrush className="h-3.5 w-3.5" />
+                </ToolBtn>
+              )}
+              {onGroupSelection && (
+                <ToolBtn
+                  disabled={selectedCount < 2}
+                  onClick={onGroupSelection}
+                  title="Group selected objects (Ctrl+G)"
+                >
+                  <Group className="h-3.5 w-3.5" />
+                </ToolBtn>
+              )}
+              {onUngroupSelection && (
+                <ToolBtn
+                  disabled={selectedElement?.type !== 'group'}
+                  onClick={onUngroupSelection}
+                  title="Ungroup selected group (Ctrl+Shift+G)"
+                >
+                  <Ungroup className="h-3.5 w-3.5" />
+                </ToolBtn>
+              )}
               <ToolBtn
-                disabled={!selectedElement}
+                disabled={selectedCount === 0}
                 onClick={() => onLayerAction('front')}
-                title="Bring element to front"
+                title="Bring to front (Ctrl+Shift+])"
                 label="Front"
               >
                 <Layers className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
-                disabled={!selectedElement}
+                disabled={selectedCount === 0}
                 onClick={() => onAlignElement('center')}
-                title="Center horizontally on slide"
+                title="Center horizontally"
                 label="Center"
               >
                 <AlignCenter className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
-                disabled={!selectedElement}
+                disabled={selectedCount === 0}
                 onClick={onDuplicateSelectedElement}
                 title="Duplicate selected object (Ctrl+D)"
               >
                 <Copy className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
-                disabled={!selectedElement}
+                disabled={selectedCount === 0}
                 onClick={onDeleteSelectedElement}
                 title="Delete selected object (Delete)"
               >
                 <Trash2 className="h-3.5 w-3.5 text-rose-600 dark:text-rose-400" />
               </ToolBtn>
             </RibbonGroup>
+
+            {(onToggleSnap || onToggleGuides) && (
+              <RibbonGroup label="Canvas">
+                {onToggleSnap && (
+                  <ToolBtn
+                    active={snapEnabled}
+                    onClick={onToggleSnap}
+                    title="Toggle Smart Snapping (hold Alt while dragging to bypass)"
+                    label="Snap"
+                  >
+                    <Magnet className="h-3.5 w-3.5" />
+                  </ToolBtn>
+                )}
+                {onToggleGuides && (
+                  <ToolBtn
+                    active={showGuides}
+                    onClick={onToggleGuides}
+                    title="Toggle Ruler Guides overlay"
+                    label="Guides"
+                  >
+                    <Grid className="h-3.5 w-3.5" />
+                  </ToolBtn>
+                )}
+              </RibbonGroup>
+            )}
           </>
         )}
 
