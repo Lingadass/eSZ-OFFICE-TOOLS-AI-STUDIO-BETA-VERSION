@@ -19,7 +19,7 @@ import {
   setPdfLayerVisibility,
   type PdfAttachmentInfo,
   type PdfLayerInfo,
-} from './pdfPhase04';
+} from './pdfAttachmentsAndLayers';
 
 interface PdfAttachmentsAndLayersPanelProps {
   mode: 'attachments' | 'layers';

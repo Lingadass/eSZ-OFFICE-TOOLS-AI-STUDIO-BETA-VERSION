@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {saveBlobToDevice} from '../../core/file-io/fileSystemAccess';
+import {JobCancelledError} from '../../core/workers/workerPool';
 import {
   applyTrueRedactions,
   decryptPdfWithQpdf,
@@ -27,10 +28,11 @@ import {
   pdfToSheetsWorkbookAndXlsx,
   pdfToSlidesDeckAndPptx,
   pdfToTextAndMarkdown,
-} from './pdfPhase04';
+} from './pdfConverters';
 import {runOcrToSearchablePdf, type OcrProgressUpdate} from './pdfOcrWorker';
 import {parsePageRange, textToPdfBytes} from './pdfPure';
 import type {PdfAnnotationItem} from './pdfTypes';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfSecurityAndConvertModalProps {
   open: boolean;
@@ -89,6 +91,12 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
   // OCR states
   const [ocrRange, setOcrRange] = useState('');
   const [ocrProgress, setOcrProgress] = useState<OcrProgressUpdate | null>(null);
+
+  const {beginCancellableJob, cancelActiveJob, finishCancellableJob} = usePdfModalA11y({
+    open,
+    busy,
+    onClose,
+  });
 
   React.useEffect(() => {
     if (open) {
@@ -159,11 +167,13 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
       return;
     }
     setBusy(true);
+    const signal = beginCancellableJob();
     try {
       const redactedBytes = await applyTrueRedactions(
         pdfBytes,
         pendingRedactions,
         currentPassword,
+        signal,
       );
       onClearRedactions();
       onApplyBytes(
@@ -173,8 +183,13 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
       );
       onClose();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Redaction failed.', 'error');
+      if (err instanceof JobCancelledError || (err instanceof Error && err.message.startsWith('Cancelled'))) {
+        onToast('Cancelled redaction.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'Redaction failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
     }
   };
@@ -182,14 +197,20 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
   const handleImagesToPdf = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setBusy(true);
+    const signal = beginCancellableJob();
     try {
-      const bytes = await imagesToPdfBytes(Array.from(files));
+      const bytes = await imagesToPdfBytes(Array.from(files), signal);
       const first = files[0].name.replace(/\.[^.]+$/, '');
       await onCreateNewPdf(`${first} (Images).pdf`, bytes);
       onClose();
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Image to PDF conversion failed.', 'error');
+      if (err instanceof JobCancelledError) {
+        onToast('Cancelled image conversion.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'Image to PDF conversion failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
     }
   };
@@ -197,19 +218,26 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
   const handlePdfToImages = async () => {
     setBusy(true);
     setExportImgProgress('Starting...');
+    const signal = beginCancellableJob();
     try {
       const {zipBlob, pageCount} = await pdfToImagesZip(
         pdfBytes,
         exportImgFormat,
         2,
         (page, total) => setExportImgProgress(`Rendering page ${page} of ${total}...`),
+        signal,
       );
       const outName = `${baseName}-pages-${exportImgFormat}.zip`;
       await saveBlobToDevice(zipBlob, outName, 'pdf');
       onToast(`Exported ${pageCount} ${exportImgFormat.toUpperCase()} images in ${outName}`, 'success');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'PDF to images export failed.', 'error');
+      if (err instanceof JobCancelledError) {
+        onToast('Cancelled PDF to Images export.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'PDF to images export failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
       setExportImgProgress('');
     }
@@ -354,6 +382,7 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
 
   const handleRunOcr = async () => {
     setBusy(true);
+    const signal = beginCancellableJob();
     try {
       const indices = ocrRange.trim() ? parsePageRange(ocrRange, numPages) : [];
       const {pdfBytes: searchableBytes} = await runOcrToSearchablePdf(
@@ -361,17 +390,23 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
         indices,
         'eng',
         (info) => setOcrProgress(info),
+        signal,
       );
       await onCreateNewPdf(`${baseName} (Searchable OCR).pdf`, searchableBytes);
       onClose();
     } catch (err) {
-      onToast(
-        err instanceof Error
-          ? `OCR failed: ${err.message}`
-          : 'OCR requires cached or reachable English traineddata.',
-        'error',
-      );
+      if (err instanceof JobCancelledError) {
+        onToast('Cancelled OCR job.', 'info');
+      } else {
+        onToast(
+          err instanceof Error
+            ? `OCR failed: ${err.message}`
+            : 'OCR requires cached or reachable English traineddata.',
+          'error',
+        );
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
     }
   };
@@ -381,6 +416,9 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
       role="dialog"
       aria-modal="true"
       aria-label="PDF Security, Conversion, and OCR"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 sm:p-6"
     >
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
@@ -712,14 +750,25 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
                     {exportImgProgress}
                   </p>
                 )}
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handlePdfToImages()}
-                  className="min-h-[40px] rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
-                >
-                  Export {numPages} Page{numPages === 1 ? '' : 's'} to ZIP
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handlePdfToImages()}
+                    className="min-h-[40px] rounded-xl bg-blue-700 px-4 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                  >
+                    Export {numPages} Page{numPages === 1 ? '' : 's'} to ZIP
+                  </button>
+                  {busy && exportImgProgress && (
+                    <button
+                      type="button"
+                      onClick={cancelActiveJob}
+                      className="min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* Images -> PDF */}
@@ -841,14 +890,26 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={busy || numPages === 0}
-                onClick={() => void handleRunOcr()}
-                className="min-h-[42px] rounded-xl bg-blue-700 px-5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
-              >
-                {busy ? 'Running On-Device OCR...' : 'Run OCR & Save Searchable PDF'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={busy || numPages === 0}
+                  onClick={() => void handleRunOcr()}
+                  className="min-h-[42px] rounded-xl bg-blue-700 px-5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {busy ? 'Running On-Device OCR...' : 'Run OCR & Save Searchable PDF'}
+                </button>
+                {busy && (
+                  <button
+                    type="button"
+                    data-testid="pdf-ocr-cancel-btn"
+                    onClick={cancelActiveJob}
+                    className="min-h-[42px] rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                  >
+                    Cancel OCR
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

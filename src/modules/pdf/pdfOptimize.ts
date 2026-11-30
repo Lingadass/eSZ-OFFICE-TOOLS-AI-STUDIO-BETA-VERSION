@@ -1,10 +1,12 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import {PDFDict, PDFDocument, PDFName} from 'pdf-lib';
+import {JobCancelledError, yieldToMainThread} from '../../core/workers/workerPool';
 import {
   compressPdfWithQpdf,
   ensurePdfJsWorker,
   linearizePdfWithQpdf,
 } from './pdfEngine';
+import {releaseCanvas, throwIfSignalAborted} from './pdfPhase04Shared';
 
 /* -------------------------------------------------------------------------- */
 /* Optimize Presets (Web / Print / Smallest)                                  */
@@ -80,7 +82,9 @@ export interface PdfOptimizeResult {
 export async function optimizePdfBytes(
   pdfBytes: Uint8Array,
   options: PdfOptimizeOptions,
+  signal?: AbortSignal,
 ): Promise<PdfOptimizeResult> {
+  throwIfSignalAborted(signal, 'PDF optimization');
   const originalSize = pdfBytes.byteLength;
   let workingBytes = new Uint8Array(pdfBytes);
 
@@ -92,38 +96,49 @@ export async function optimizePdfBytes(
       const outDoc = await PDFDocument.create();
       const scale = Math.max(0.75, Math.min(2.5, options.targetDpi / 72));
       for (let p = 1; p <= pdfJsDoc.numPages; p++) {
+        throwIfSignalAborted(signal, 'PDF optimization');
         const page = await pdfJsDoc.getPage(p);
-        const vp1 = page.getViewport({scale: 1});
-        const vp = page.getViewport({scale});
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.floor(vp.width));
-        canvas.height = Math.max(1, Math.floor(vp.height));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) continue;
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
-        const blob = await new Promise<Blob | null>((res) =>
-          canvas.toBlob(
-            (b) => res(b),
-            'image/jpeg',
-            Math.max(0.3, Math.min(0.95, options.jpegQuality)),
-          ),
-        );
-        if (!blob) continue;
-        const jpgBytes = new Uint8Array(await blob.arrayBuffer());
-        const embedded = await outDoc.embedJpg(jpgBytes);
-        const newPage = outDoc.addPage([vp1.width, vp1.height]);
-        newPage.drawImage(embedded, {x: 0, y: 0, width: vp1.width, height: vp1.height});
+        let canvas: HTMLCanvasElement | null = null;
+        try {
+          const vp1 = page.getViewport({scale: 1});
+          const vp = page.getViewport({scale});
+          canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(vp.width));
+          canvas.height = Math.max(1, Math.floor(vp.height));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
+          throwIfSignalAborted(signal, 'PDF optimization');
+          const blob = await new Promise<Blob | null>((res) =>
+            canvas?.toBlob(
+              (b) => res(b),
+              'image/jpeg',
+              Math.max(0.3, Math.min(0.95, options.jpegQuality)),
+            ),
+          );
+          if (!blob) continue;
+          const jpgBytes = new Uint8Array(await blob.arrayBuffer());
+          const embedded = await outDoc.embedJpg(jpgBytes);
+          const newPage = outDoc.addPage([vp1.width, vp1.height]);
+          newPage.drawImage(embedded, {x: 0, y: 0, width: vp1.width, height: vp1.height});
+        } finally {
+          releaseCanvas(canvas);
+          page.cleanup();
+        }
+        if (p < pdfJsDoc.numPages) await yieldToMainThread();
       }
       workingBytes = new Uint8Array(await outDoc.save({useObjectStreams: true}));
-    } catch {
+    } catch (err) {
+      if (err instanceof JobCancelledError) throw err;
       // Fall back to lossless structural optimization
     } finally {
       await task.destroy();
     }
   }
 
+  throwIfSignalAborted(signal, 'PDF optimization');
   const doc = await PDFDocument.load(workingBytes, {ignoreEncryption: true});
   if (options.removeMetadata) {
     doc.setTitle('');
@@ -146,6 +161,7 @@ export async function optimizePdfBytes(
   let linearized = false;
 
   if (typeof window !== 'undefined') {
+    throwIfSignalAborted(signal, 'PDF optimization');
     try {
       const compressed = await compressPdfWithQpdf(candidate);
       if (compressed.byteLength > 0 && compressed.byteLength <= candidate.byteLength) {
@@ -155,6 +171,7 @@ export async function optimizePdfBytes(
       // Non-fatal fallback to pdf-lib object stream output
     }
     if (options.linearize) {
+      throwIfSignalAborted(signal, 'PDF optimization');
       try {
         const lin = await linearizePdfWithQpdf(candidate);
         if (lin.byteLength > 0) {

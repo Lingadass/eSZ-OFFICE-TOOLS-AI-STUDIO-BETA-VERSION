@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import {db} from '../storage/db';
 import {readFileBlob, writeFileBlob} from '../storage/opfs';
 import type {OfficeFileRecord, OfficeFolderRecord} from '../types';
@@ -12,6 +11,7 @@ interface BackupManifestV1 {
 }
 
 export async function exportWorkspaceBackupZip(): Promise<{blob: Blob; filename: string; fileCount: number}> {
+  const {default: JSZip} = await import('jszip');
   const zip = new JSZip();
   const [folders, files] = await Promise.all([db.folders.toArray(), db.files.toArray()]);
 
@@ -50,6 +50,7 @@ export async function importWorkspaceBackupZip(zipFile: File): Promise<{
   importedFiles: number;
   importedFolders: number;
 }> {
+  const {default: JSZip} = await import('jszip');
   const zip = await JSZip.loadAsync(zipFile);
   const manifestEntry = zip.file('manifest.json');
   if (!manifestEntry) {

@@ -10,6 +10,7 @@ import {
   resolveModeShortcut,
   shouldConfirmExitEdit,
 } from '../core/workspace/viewModeRules';
+import {ErrorBoundary} from './ErrorBoundary';
 import {ModuleIcon} from './FileThumb';
 
 const PdfModule = React.lazy(() => import('../modules/pdf/PdfModule'));
@@ -326,16 +327,22 @@ export const WorkspaceView: React.FC = () => {
           data-tab-module={activeTab.moduleType}
           className="min-h-0 flex-1 overflow-hidden"
         >
-          <Suspense
-            fallback={
-              <div className="space-y-4 p-6">
-                <div className="h-10 w-1/3 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
-                <div className="h-72 animate-pulse rounded-2xl bg-slate-100 dark:bg-slate-900" />
-              </div>
-            }
+          <ErrorBoundary
+            variant="inline"
+            label={`${MODULE_METADATA[activeTab.moduleType].shortLabel} tab`}
+            resetKey={activeTab.fileId}
           >
-            {renderActiveModule()}
-          </Suspense>
+            <Suspense
+              fallback={
+                <div className="space-y-4 p-6">
+                  <div className="h-10 w-1/3 animate-pulse rounded-xl bg-slate-200 dark:bg-slate-800" />
+                  <div className="h-72 animate-pulse rounded-2xl bg-slate-100 dark:bg-slate-900" />
+                </div>
+              }
+            >
+              {renderActiveModule()}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">

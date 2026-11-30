@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {Suspense, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {OfficeFileRecord, TabMode, WorkspaceTab} from '../../core/types';
 import {updateFileLastPage} from '../../core/storage/fileRepository';
 import {formatBytes} from '../../core/storage/fileRules';
@@ -13,14 +13,19 @@ import type {
 } from './pdfTypes';
 import {PdfViewerCanvas} from './PdfViewerCanvas';
 import {PdfToolRail} from './PdfToolRail';
-import {PdfCommentsPanel} from './PdfCommentsPanel';
 import {useEditStore} from './useEditStore';
 import {PDF_TOOL_HINTS, PDF_UI_STRINGS} from './pdfEditStrings';
 import {clampPdfZoom} from './pdfViewerUtils';
 import type {PdfOverlayTab} from './PdfOverlaysModal';
-import {PdfFormDesigner} from './PdfFormDesigner';
 import {usePdfSafetyAndRecovery} from './usePdfSafetyAndRecovery';
 import {usePdfForms} from './usePdfForms';
+
+const PdfCommentsPanel = React.lazy(() =>
+  import('./PdfCommentsPanel').then((m) => ({default: m.PdfCommentsPanel})),
+);
+const PdfFormDesigner = React.lazy(() =>
+  import('./PdfFormDesigner').then((m) => ({default: m.PdfFormDesigner})),
+);
 import {type LatestPdfStateSnapshot, usePdfSaveAndHistory} from './usePdfSaveAndHistory';
 import {usePdfDocumentLoader} from './usePdfDocumentLoader';
 import {usePdfShortcutsAndCommands} from './usePdfShortcutsAndCommands';
@@ -835,44 +840,48 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           )}
 
           {commentsOpen && !presentationMode && pdfDoc && (
-            <PdfCommentsPanel
-              fileId={tab.fileId}
-              fileName={tab.name}
-              currentPage={currentPage}
-              focusedAnnotationId={focusedCommentId}
-              onJumpToPage={jumpToPage}
-              onClose={() => setCommentsOpen(false)}
-              onToast={pushToast}
-            />
+            <Suspense fallback={null}>
+              <PdfCommentsPanel
+                fileId={tab.fileId}
+                fileName={tab.name}
+                currentPage={currentPage}
+                focusedAnnotationId={focusedCommentId}
+                onJumpToPage={jumpToPage}
+                onClose={() => setCommentsOpen(false)}
+                onToast={pushToast}
+              />
+            </Suspense>
           )}
 
           {isEditing && pdfForms.formsDesignerOpen && !presentationMode && pdfDoc && (
-            <PdfFormDesigner
-              fields={pdfForms.fields}
-              selectedField={pdfForms.selectedField}
-              highlightFields={pdfForms.highlightFields}
-              formDirty={pdfForms.formDirty}
-              savingForm={pdfForms.savingForm}
-              detectingFields={pdfForms.detectingFields}
-              unsignedSignatureCount={pdfForms.unsignedSignatureFields.length}
-              validationErrorCount={pdfForms.validationErrors.size}
-              autofillProfile={pdfForms.autofillProfile}
-              onToggleHighlight={() => pdfForms.setHighlightFields((h) => !h)}
-              onSelectField={pdfForms.setSelectedFieldId}
-              onAddField={pdfForms.addNewField}
-              onUpdateFieldProps={pdfForms.updateFieldProps}
-              onDeleteField={pdfForms.deleteField}
-              onAutoDetect={() => void pdfForms.handleAutoDetectFields()}
-              onAutoFill={pdfForms.handleAutoFill}
-              onSaveProfile={pdfForms.handleSaveAutofillProfile}
-              onJumpToPage={jumpToPage}
-              onJumpToNextSignature={pdfForms.handleJumpToNextSignatureField}
-              onExportData={pdfForms.handleExportFormData}
-              onImportData={(file) => void pdfForms.handleImportFormData(file)}
-              onClearForm={pdfForms.handleClearForm}
-              onSaveForm={(flatten) => void pdfForms.handleSaveFormToPdf(flatten)}
-              onClose={() => pdfForms.setFormsDesignerOpen(false)}
-            />
+            <Suspense fallback={null}>
+              <PdfFormDesigner
+                fields={pdfForms.fields}
+                selectedField={pdfForms.selectedField}
+                highlightFields={pdfForms.highlightFields}
+                formDirty={pdfForms.formDirty}
+                savingForm={pdfForms.savingForm}
+                detectingFields={pdfForms.detectingFields}
+                unsignedSignatureCount={pdfForms.unsignedSignatureFields.length}
+                validationErrorCount={pdfForms.validationErrors.size}
+                autofillProfile={pdfForms.autofillProfile}
+                onToggleHighlight={() => pdfForms.setHighlightFields((h) => !h)}
+                onSelectField={pdfForms.setSelectedFieldId}
+                onAddField={pdfForms.addNewField}
+                onUpdateFieldProps={pdfForms.updateFieldProps}
+                onDeleteField={pdfForms.deleteField}
+                onAutoDetect={() => void pdfForms.handleAutoDetectFields()}
+                onAutoFill={pdfForms.handleAutoFill}
+                onSaveProfile={pdfForms.handleSaveAutofillProfile}
+                onJumpToPage={jumpToPage}
+                onJumpToNextSignature={pdfForms.handleJumpToNextSignatureField}
+                onExportData={pdfForms.handleExportFormData}
+                onImportData={(file) => void pdfForms.handleImportFormData(file)}
+                onClearForm={pdfForms.handleClearForm}
+                onSaveForm={(flatten) => void pdfForms.handleSaveFormToPdf(flatten)}
+                onClose={() => pdfForms.setFormsDesignerOpen(false)}
+              />
+            </Suspense>
           )}
         </div>
       </div>

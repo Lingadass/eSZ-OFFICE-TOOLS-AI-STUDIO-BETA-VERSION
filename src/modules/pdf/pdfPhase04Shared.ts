@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import {PDFHexString, PDFName, PDFString} from 'pdf-lib';
+import {JobCancelledError} from '../../core/workers/workerPool';
 import {ensurePdfJsWorker} from './pdfEngine';
 import type {PdfRawTextRun} from './pdfTextEdit';
 
@@ -17,6 +18,34 @@ if (typeof (Promise as {try?: unknown}).try !== 'function') {
         reject(err);
       }
     });
+}
+
+// Safe ES2025 Uint8Array.prototype.toHex polyfill for Node 22 / older browsers used by pdfjs-dist v5
+if (typeof (Uint8Array.prototype as {toHex?: () => string}).toHex !== 'function') {
+  (Uint8Array.prototype as unknown as {toHex: (this: Uint8Array) => string}).toHex =
+    function toHex(this: Uint8Array) {
+      let out = '';
+      for (let i = 0; i < this.length; i++) {
+        out += this[i].toString(16).padStart(2, '0');
+      }
+      return out;
+    };
+}
+
+export function throwIfSignalAborted(signal?: AbortSignal, label = 'PDF operation'): void {
+  if (signal?.aborted) {
+    throw new JobCancelledError(label);
+  }
+}
+
+export function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore non-writable canvas in headless stubs
+  }
 }
 
 export function openPdfJsTask(bytes: Uint8Array) {

@@ -1,5 +1,10 @@
+import {yieldToMainThread} from '../../core/workers/workerPool';
 import {extractRawTextRuns} from './pdfTextEdit';
-import {groupRunsIntoTextLines, openPdfJsTask} from './pdfPhase04Shared';
+import {
+  groupRunsIntoTextLines,
+  openPdfJsTask,
+  throwIfSignalAborted,
+} from './pdfPhase04Shared';
 
 /* -------------------------------------------------------------------------- */
 /* Compare Two PDFs (Text Diff + Visual Diff Kernel)                          */
@@ -146,7 +151,9 @@ export function computeVisualDiffRgba(
 export async function comparePdfDocuments(
   bytesA: Uint8Array,
   bytesB: Uint8Array,
+  signal?: AbortSignal,
 ): Promise<PdfCompareReport> {
+  throwIfSignalAborted(signal, 'PDF comparison');
   const taskA = openPdfJsTask(bytesA);
   const taskB = openPdfJsTask(bytesB);
   try {
@@ -158,18 +165,27 @@ export async function comparePdfDocuments(
     let totalRemoved = 0;
 
     for (let p = 1; p <= maxPages; p++) {
+      throwIfSignalAborted(signal, 'PDF comparison');
       let linesA: string[] = [];
       let linesB: string[] = [];
 
       if (p <= docA.numPages) {
         const pageA = await docA.getPage(p);
-        const tcA = await pageA.getTextContent();
-        linesA = groupRunsIntoTextLines(extractRawTextRuns(tcA.items)).map((l) => l.text);
+        try {
+          const tcA = await pageA.getTextContent();
+          linesA = groupRunsIntoTextLines(extractRawTextRuns(tcA.items)).map((l) => l.text);
+        } finally {
+          pageA.cleanup();
+        }
       }
       if (p <= docB.numPages) {
         const pageB = await docB.getPage(p);
-        const tcB = await pageB.getTextContent();
-        linesB = groupRunsIntoTextLines(extractRawTextRuns(tcB.items)).map((l) => l.text);
+        try {
+          const tcB = await pageB.getTextContent();
+          linesB = groupRunsIntoTextLines(extractRawTextRuns(tcB.items)).map((l) => l.text);
+        } finally {
+          pageB.cleanup();
+        }
       }
 
       const diff = comparePdfTextLines(linesA, linesB);
@@ -187,6 +203,7 @@ export async function comparePdfDocuments(
         removedCount,
         hasChanges,
       });
+      if (p < maxPages) await yieldToMainThread();
     }
 
     return {

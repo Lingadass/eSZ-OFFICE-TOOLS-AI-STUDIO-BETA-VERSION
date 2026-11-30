@@ -176,8 +176,12 @@ export async function applyTrueRedactions(
   pdfBytes: Uint8Array,
   redactions: PdfAnnotationItem[],
   password?: string,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (redactions.length === 0) return pdfBytes;
+  if (signal?.aborted) {
+    throw new Error('Cancelled redaction');
+  }
   ensurePdfJsWorker();
 
   const loadingTask = pdfjsLib.getDocument({
@@ -186,44 +190,62 @@ export async function applyTrueRedactions(
   });
   const pdfJsDoc = await loadingTask.promise;
   const outDoc = await PDFDocument.load(pdfBytes, {ignoreEncryption: true});
-  const pagesToRedact = new Set(redactions.map((r) => r.pageIndex));
+  const pagesToRedact = Array.from(new Set(redactions.map((r) => r.pageIndex))).sort(
+    (a, b) => a - b,
+  );
 
   try {
-    for (const pageIndex of Array.from(pagesToRedact).sort((a, b) => a - b)) {
-      const pdfPage = await pdfJsDoc.getPage(pageIndex + 1);
-      const viewport = pdfPage.getViewport({scale: 2});
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.floor(viewport.width));
-      canvas.height = Math.max(1, Math.floor(viewport.height));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-
-      await pdfPage.render({canvasContext: ctx, viewport, canvas}).promise;
-
-      // Paint solid black over redacted regions
-      ctx.fillStyle = '#000000';
-      for (const box of redactions.filter((r) => r.pageIndex === pageIndex)) {
-        ctx.fillRect(
-          box.x * canvas.width,
-          box.y * canvas.height,
-          Math.max(4, box.width * canvas.width),
-          Math.max(4, box.height * canvas.height),
-        );
+    for (let idx = 0; idx < pagesToRedact.length; idx++) {
+      if (signal?.aborted) {
+        throw new Error('Cancelled redaction');
       }
+      const pageIndex = pagesToRedact[idx];
+      const pdfPage = await pdfJsDoc.getPage(pageIndex + 1);
+      let canvas: HTMLCanvasElement | null = null;
+      try {
+        const viewport = pdfPage.getViewport({scale: 2});
+        canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
 
-      const pngBlob = await new Promise<Blob | null>((res) =>
-        canvas.toBlob((b) => res(b), 'image/png'),
-      );
-      if (!pngBlob) continue;
-      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-      const embedded = await outDoc.embedPng(pngBytes);
-      const origPage = outDoc.getPage(pageIndex);
-      const {width, height} = origPage.getSize();
+        await pdfPage.render({canvasContext: ctx, viewport, canvas}).promise;
 
-      // Replace the original page with a clean flattened image-only page
-      outDoc.removePage(pageIndex);
-      const newPage = outDoc.insertPage(pageIndex, [width, height]);
-      newPage.drawImage(embedded, {x: 0, y: 0, width, height});
+        // Paint solid black over redacted regions
+        ctx.fillStyle = '#000000';
+        for (const box of redactions.filter((r) => r.pageIndex === pageIndex)) {
+          ctx.fillRect(
+            box.x * canvas.width,
+            box.y * canvas.height,
+            Math.max(4, box.width * canvas.width),
+            Math.max(4, box.height * canvas.height),
+          );
+        }
+
+        const pngBlob = await new Promise<Blob | null>((res) =>
+          canvas?.toBlob((b) => res(b), 'image/png'),
+        );
+        if (!pngBlob) continue;
+        const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+        const embedded = await outDoc.embedPng(pngBytes);
+        const origPage = outDoc.getPage(pageIndex);
+        const {width, height} = origPage.getSize();
+
+        // Replace the original page with a clean flattened image-only page
+        outDoc.removePage(pageIndex);
+        const newPage = outDoc.insertPage(pageIndex, [width, height]);
+        newPage.drawImage(embedded, {x: 0, y: 0, width, height});
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        pdfPage.cleanup();
+      }
+      if (idx < pagesToRedact.length - 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
     return await outDoc.save();
   } finally {

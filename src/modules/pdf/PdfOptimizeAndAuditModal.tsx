@@ -9,17 +9,21 @@ import {
   XCircle,
 } from 'lucide-react';
 import {formatBytes} from '../../core/storage/fileRules';
+import {JobCancelledError} from '../../core/workers/workerPool';
 import {
   OPTIMIZE_PRESETS,
-  applyPdfAccessibilityFixes,
   optimizePdfBytes,
-  runPdfArchivalAndAccessibilityCheck,
-  type PdfAuditCheckItem,
-  type PdfAuditReport,
   type PdfOptimizeOptions,
   type PdfOptimizePresetId,
   type PdfOptimizeResult,
-} from './pdfPhase04';
+} from './pdfOptimize';
+import {
+  applyPdfAccessibilityFixes,
+  runPdfArchivalAndAccessibilityCheck,
+  type PdfAuditCheckItem,
+  type PdfAuditReport,
+} from './pdfAudit';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfOptimizeAndAuditModalProps {
   open: boolean;
@@ -80,6 +84,12 @@ export const PdfOptimizeAndAuditModal: React.FC<PdfOptimizeAndAuditModalProps> =
   const [fixDisplayTitle, setFixDisplayTitle] = useState(true);
   const [fixBusy, setFixBusy] = useState(false);
 
+  const {beginCancellableJob, cancelActiveJob, finishCancellableJob} = usePdfModalA11y({
+    open,
+    busy: optBusy || fixBusy,
+    onClose,
+  });
+
   useEffect(() => {
     if (open) {
       setTab(initialTab);
@@ -131,12 +141,18 @@ export const PdfOptimizeAndAuditModal: React.FC<PdfOptimizeAndAuditModalProps> =
 
   const handleRunOptimizePreview = async () => {
     setOptBusy(true);
+    const signal = beginCancellableJob();
     try {
-      const res = await optimizePdfBytes(pdfBytes, options);
+      const res = await optimizePdfBytes(pdfBytes, options, signal);
       setOptResult(res);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Optimization failed.', 'error');
+      if (err instanceof JobCancelledError) {
+        onToast('Cancelled PDF optimization.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'Optimization failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setOptBusy(false);
     }
   };
@@ -192,6 +208,9 @@ export const PdfOptimizeAndAuditModal: React.FC<PdfOptimizeAndAuditModalProps> =
       aria-modal="true"
       aria-label="Optimize PDF, PDF/A Check, and Accessibility Checker"
       data-testid="pdf-optimize-audit-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !optBusy && !fixBusy) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
     >
       <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
@@ -387,6 +406,17 @@ export const PdfOptimizeAndAuditModal: React.FC<PdfOptimizeAndAuditModalProps> =
                   <Sparkles className="h-3.5 w-3.5" />
                   {optBusy ? 'Optimizing…' : 'Run Optimization Preview'}
                 </button>
+
+                {optBusy && (
+                  <button
+                    type="button"
+                    data-testid="pdf-optimize-cancel-btn"
+                    onClick={cancelActiveJob}
+                    className="min-h-[40px] rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+                  >
+                    Cancel
+                  </button>
+                )}
 
                 {optResult && (
                   <>

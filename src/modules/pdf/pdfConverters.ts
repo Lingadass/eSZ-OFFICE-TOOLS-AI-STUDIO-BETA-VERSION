@@ -1,23 +1,25 @@
+import {yieldToMainThread} from '../../core/workers/workerPool';
 import {extractRawTextRuns, type PdfRawTextRun} from './pdfTextEdit';
-import {htmlToDocxBytes} from '../docs/docsPure';
-import {createBlankWorkbook, workbookToXlsxBytes} from '../sheets/sheetsPure';
-import {
-  createBlankDeck,
-  createSlideFromLayout,
-  createSlideUid,
-  deckToPptxBytes,
-  getSlideTheme,
-} from '../slides/slidesPure';
 import type {SlideItem} from '../slides/slidesTypes';
-import {escapeHtml, groupRunsIntoTextLines, openPdfJsTask} from './pdfPhase04Shared';
+import {
+  escapeHtml,
+  groupRunsIntoTextLines,
+  openPdfJsTask,
+  releaseCanvas,
+  throwIfSignalAborted,
+} from './pdfPhase04Shared';
 
 /* -------------------------------------------------------------------------- */
 /* Extended Converters (PDF -> MD/Text, Docs, Sheets, Slides)                 */
+/* Heavy cross-module serializers (docx / xlsx / pptxgenjs) are loaded        */
+/* dynamically on demand so opening a PDF never pulls Docs/Sheets/Slides.     */
 /* -------------------------------------------------------------------------- */
 
 export async function pdfToTextAndMarkdown(
   pdfBytes: Uint8Array,
+  signal?: AbortSignal,
 ): Promise<{plainText: string; markdown: string; pageCount: number}> {
+  throwIfSignalAborted(signal, 'Markdown export');
   const task = openPdfJsTask(pdfBytes);
   try {
     const doc = await task.promise;
@@ -25,33 +27,39 @@ export async function pdfToTextAndMarkdown(
     const mdPages: string[] = [];
 
     for (let p = 1; p <= doc.numPages; p++) {
+      throwIfSignalAborted(signal, 'Markdown export');
       const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
-      const sizes = lines.map((l) => l.fontSize).sort((a, b) => a - b);
-      const medianSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : 11;
+      try {
+        const tc = await page.getTextContent();
+        const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
+        const sizes = lines.map((l) => l.fontSize).sort((a, b) => a - b);
+        const medianSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : 11;
 
-      const plainLines: string[] = [];
-      const mdLines: string[] = [];
-      if (doc.numPages > 1) {
-        mdLines.push(`<!-- Page ${p} -->`);
-      }
-
-      for (const line of lines) {
-        plainLines.push(line.text);
-        if (line.fontSize >= medianSize * 1.45 && line.text.length <= 120) {
-          mdLines.push(`# ${line.text}`);
-        } else if (line.fontSize >= medianSize * 1.2 && line.text.length <= 120) {
-          mdLines.push(`## ${line.text}`);
-        } else if (/^([•●▪◦*-]|\d+[.)])\s+/.test(line.text)) {
-          mdLines.push(`- ${line.text.replace(/^([•●▪◦*-]|\d+[.)])\s+/, '')}`);
-        } else {
-          mdLines.push(line.text);
+        const plainLines: string[] = [];
+        const mdLines: string[] = [];
+        if (doc.numPages > 1) {
+          mdLines.push(`<!-- Page ${p} -->`);
         }
-      }
 
-      plainPages.push(plainLines.join('\n'));
-      mdPages.push(mdLines.join('\n\n'));
+        for (const line of lines) {
+          plainLines.push(line.text);
+          if (line.fontSize >= medianSize * 1.45 && line.text.length <= 120) {
+            mdLines.push(`# ${line.text}`);
+          } else if (line.fontSize >= medianSize * 1.2 && line.text.length <= 120) {
+            mdLines.push(`## ${line.text}`);
+          } else if (/^([•●▪◦*-]|\d+[.)])\s+/.test(line.text)) {
+            mdLines.push(`- ${line.text.replace(/^([•●▪◦*-]|\d+[.)])\s+/, '')}`);
+          } else {
+            mdLines.push(line.text);
+          }
+        }
+
+        plainPages.push(plainLines.join('\n'));
+        mdPages.push(mdLines.join('\n\n'));
+      } finally {
+        page.cleanup();
+      }
+      if (p < doc.numPages) await yieldToMainThread();
     }
 
     return {
@@ -70,41 +78,51 @@ export async function pdfToTextAndMarkdown(
 export async function pdfToDocsHtmlAndDocx(
   pdfBytes: Uint8Array,
   title = 'Converted Document',
+  signal?: AbortSignal,
 ): Promise<{html: string; docxBytes: Uint8Array; pageCount: number}> {
+  throwIfSignalAborted(signal, 'PDF to Docs conversion');
   const task = openPdfJsTask(pdfBytes);
   try {
     const doc = await task.promise;
     const htmlParts: string[] = [];
 
     for (let p = 1; p <= doc.numPages; p++) {
+      throwIfSignalAborted(signal, 'PDF to Docs conversion');
       const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
-      const sizes = lines.map((l) => l.fontSize).sort((a, b) => a - b);
-      const medianSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : 11;
+      try {
+        const tc = await page.getTextContent();
+        const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
+        const sizes = lines.map((l) => l.fontSize).sort((a, b) => a - b);
+        const medianSize = sizes.length > 0 ? sizes[Math.floor(sizes.length / 2)] : 11;
 
-      if (p > 1) {
-        htmlParts.push('<hr />');
-      }
-
-      if (lines.length === 0) {
-        htmlParts.push(`<p><em>[Page ${p} contains non-text or scanned graphics]</em></p>`);
-        continue;
-      }
-
-      for (const line of lines) {
-        const safe = escapeHtml(line.text);
-        if (line.fontSize >= medianSize * 1.45 && line.text.length <= 120) {
-          htmlParts.push(`<h1>${safe}</h1>`);
-        } else if (line.fontSize >= medianSize * 1.2 && line.text.length <= 120) {
-          htmlParts.push(`<h2>${safe}</h2>`);
-        } else {
-          htmlParts.push(`<p>${safe}</p>`);
+        if (p > 1) {
+          htmlParts.push('<hr />');
         }
+
+        if (lines.length === 0) {
+          htmlParts.push(`<p><em>[Page ${p} contains non-text or scanned graphics]</em></p>`);
+          continue;
+        }
+
+        for (const line of lines) {
+          const safe = escapeHtml(line.text);
+          if (line.fontSize >= medianSize * 1.45 && line.text.length <= 120) {
+            htmlParts.push(`<h1>${safe}</h1>`);
+          } else if (line.fontSize >= medianSize * 1.2 && line.text.length <= 120) {
+            htmlParts.push(`<h2>${safe}</h2>`);
+          } else {
+            htmlParts.push(`<p>${safe}</p>`);
+          }
+        }
+      } finally {
+        page.cleanup();
       }
+      if (p < doc.numPages) await yieldToMainThread();
     }
 
+    throwIfSignalAborted(signal, 'PDF to Docs conversion');
     const html = htmlParts.join('\n') || `<p>${escapeHtml(title)}</p>`;
+    const {htmlToDocxBytes} = await import('../docs/docsPure');
     const docxBytes = await htmlToDocxBytes(html);
     return {html, docxBytes, pageCount: doc.numPages};
   } finally {
@@ -173,47 +191,56 @@ export function detectTablesFromTextRuns(runs: PdfRawTextRun[]): string[][] {
 export async function pdfToSheetsWorkbookAndXlsx(
   pdfBytes: Uint8Array,
   title = 'Extracted Tables',
+  signal?: AbortSignal,
 ): Promise<{xlsxBytes: Uint8Array; rowCount: number; pageCount: number}> {
+  throwIfSignalAborted(signal, 'PDF to Sheets conversion');
   const task = openPdfJsTask(pdfBytes);
   try {
     const doc = await task.promise;
+    const {createBlankWorkbook, workbookToXlsxBytes} = await import('../sheets/sheetsPure');
     const wb = createBlankWorkbook('Page 1');
     wb.sheets = [];
     let totalRows = 0;
 
     for (let p = 1; p <= doc.numPages; p++) {
+      throwIfSignalAborted(signal, 'PDF to Sheets conversion');
       const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      const matrix = detectTablesFromTextRuns(extractRawTextRuns(tc.items));
-      const cells: Record<string, {raw: string}> = {};
-      matrix.forEach((row, rIdx) => {
-        row.forEach((val, cIdx) => {
-          if (val !== '') {
-            cells[`${rIdx}:${cIdx}`] = {raw: val};
-          }
+      try {
+        const tc = await page.getTextContent();
+        const matrix = detectTablesFromTextRuns(extractRawTextRuns(tc.items));
+        const cells: Record<string, {raw: string}> = {};
+        matrix.forEach((row, rIdx) => {
+          row.forEach((val, cIdx) => {
+            if (val !== '') {
+              cells[`${rIdx}:${cIdx}`] = {raw: val};
+            }
+          });
         });
-      });
-      if (matrix.length === 0) {
-        cells['0:0'] = {raw: `${title} — Page ${p} (no tabular text detected)`};
+        if (matrix.length === 0) {
+          cells['0:0'] = {raw: `${title} — Page ${p} (no tabular text detected)`};
+        }
+        totalRows += matrix.length;
+        wb.sheets.push({
+          id: `sheet_pdf_p${p}`,
+          name: `Page ${p}`,
+          rowCount: Math.max(20, matrix.length + 5),
+          colCount: Math.max(10, ...matrix.map((r) => r.length + 2)),
+          cells,
+          colWidths: {},
+          rowHeights: {},
+          merges: [],
+          freezeRows: 1,
+          freezeCols: 0,
+          autoFilterEnabled: false,
+          columnFilters: {},
+          conditionalRules: [],
+          validations: [],
+          charts: [],
+        });
+      } finally {
+        page.cleanup();
       }
-      totalRows += matrix.length;
-      wb.sheets.push({
-        id: `sheet_pdf_p${p}`,
-        name: `Page ${p}`,
-        rowCount: Math.max(20, matrix.length + 5),
-        colCount: Math.max(10, ...matrix.map((r) => r.length + 2)),
-        cells,
-        colWidths: {},
-        rowHeights: {},
-        merges: [],
-        freezeRows: 1,
-        freezeCols: 0,
-        autoFilterEnabled: false,
-        columnFilters: {},
-        conditionalRules: [],
-        validations: [],
-        charts: [],
-      });
+      if (p < doc.numPages) await yieldToMainThread();
     }
 
     if (wb.sheets.length === 0) {
@@ -239,70 +266,88 @@ export async function pdfToSheetsWorkbookAndXlsx(
 export async function pdfToSlidesDeckAndPptx(
   pdfBytes: Uint8Array,
   title = 'PDF Presentation',
-  options?: {includePageImages?: boolean; maxPages?: number},
+  options?: {includePageImages?: boolean; maxPages?: number; signal?: AbortSignal},
 ): Promise<{pptxBytes: Uint8Array; slideCount: number}> {
+  throwIfSignalAborted(options?.signal, 'PDF to Slides conversion');
   const task = openPdfJsTask(pdfBytes);
   try {
     const doc = await task.promise;
+    const {
+      createBlankDeck,
+      createSlideFromLayout,
+      createSlideUid,
+      deckToPptxBytes,
+      getSlideTheme,
+    } = await import('../slides/slidesPure');
     const theme = getSlideTheme('executive-slate');
     const limit = Math.min(doc.numPages, options?.maxPages ?? 40);
     const slides: SlideItem[] = [];
 
     for (let p = 1; p <= limit; p++) {
+      throwIfSignalAborted(options?.signal, 'PDF to Slides conversion');
       const page = await doc.getPage(p);
-      const tc = await page.getTextContent();
-      const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
-      const slideTitle = lines[0]?.text.slice(0, 90) || `${title} — Page ${p}`;
-      const bodyLines = lines.slice(1, 14).map((l) => l.text);
+      try {
+        const tc = await page.getTextContent();
+        const lines = groupRunsIntoTextLines(extractRawTextRuns(tc.items));
+        const slideTitle = lines[0]?.text.slice(0, 90) || `${title} — Page ${p}`;
+        const bodyLines = lines.slice(1, 14).map((l) => l.text);
 
-      let pageImgDataUrl: string | undefined;
-      if (options?.includePageImages && typeof document !== 'undefined') {
-        try {
-          const vp = page.getViewport({scale: 1.25});
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.floor(vp.width));
-          canvas.height = Math.max(1, Math.floor(vp.height));
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
-            pageImgDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        let pageImgDataUrl: string | undefined;
+        if (options?.includePageImages && typeof document !== 'undefined') {
+          let canvas: HTMLCanvasElement | null = null;
+          try {
+            const vp = page.getViewport({scale: 1.25});
+            canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.floor(vp.width));
+            canvas.height = Math.max(1, Math.floor(vp.height));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
+              pageImgDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            }
+          } catch {
+            pageImgDataUrl = undefined;
+          } finally {
+            releaseCanvas(canvas);
           }
-        } catch {
-          pageImgDataUrl = undefined;
         }
-      }
 
-      if (pageImgDataUrl) {
-        const slide = createSlideFromLayout('blank', theme, {
-          notes: [slideTitle, ...bodyLines].join('\n'),
-        });
-        slide.elements = [
-          {
-            id: createSlideUid('img'),
-            type: 'image',
-            x: 56,
-            y: 24,
-            width: 848,
-            height: 492,
-            rotation: 0,
-            src: pageImgDataUrl,
-            alt: `Page ${p}`,
-          },
-        ];
-        slides.push(slide);
-      } else {
-        slides.push(
-          createSlideFromLayout('title-content', theme, {
-            title: slideTitle,
-            body: bodyLines.join('\n') || `Converted from Page ${p} of ${title}`,
-            notes: `Source: Page ${p} of ${title}`,
-          }),
-        );
+        if (pageImgDataUrl) {
+          const slide = createSlideFromLayout('blank', theme, {
+            notes: [slideTitle, ...bodyLines].join('\n'),
+          });
+          slide.elements = [
+            {
+              id: createSlideUid('img'),
+              type: 'image',
+              x: 56,
+              y: 24,
+              width: 848,
+              height: 492,
+              rotation: 0,
+              src: pageImgDataUrl,
+              alt: `Page ${p}`,
+            },
+          ];
+          slides.push(slide);
+        } else {
+          slides.push(
+            createSlideFromLayout('title-content', theme, {
+              title: slideTitle,
+              body: bodyLines.join('\n') || `Converted from Page ${p} of ${title}`,
+              notes: `Source: Page ${p} of ${title}`,
+            }),
+          );
+        }
+      } finally {
+        page.cleanup();
       }
+      if (p < limit) await yieldToMainThread();
     }
 
+    throwIfSignalAborted(options?.signal, 'PDF to Slides conversion');
     const deck = createBlankDeck(title, 'executive-slate');
     if (slides.length > 0) {
       deck.slides = slides;

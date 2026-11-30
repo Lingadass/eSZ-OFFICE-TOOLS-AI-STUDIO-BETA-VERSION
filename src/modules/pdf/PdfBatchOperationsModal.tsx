@@ -1,5 +1,4 @@
 import React, {useState} from 'react';
-import JSZip from 'jszip';
 import {
   CheckCircle2,
   Combine,
@@ -13,14 +12,13 @@ import type {OfficeFileRecord} from '../../core/types';
 import {loadFileBlob} from '../../core/storage/fileRepository';
 import {saveBlobToDevice} from '../../core/file-io/fileSystemAccess';
 import {formatBytes} from '../../core/storage/fileRules';
+import {JobCancelledError, yieldToMainThread} from '../../core/workers/workerPool';
 import {ensureValidPdfBytes} from './pdfEngine';
 import {bakeAnnotationsAndOverlays, flattenPdfBytes, mergePdfBytes} from './pdfPure';
-import {
-  OPTIMIZE_PRESETS,
-  optimizePdfBytes,
-  pdfToTextAndMarkdown,
-  type PdfOptimizePresetId,
-} from './pdfPhase04';
+import {OPTIMIZE_PRESETS, optimizePdfBytes, type PdfOptimizePresetId} from './pdfOptimize';
+import {pdfToTextAndMarkdown} from './pdfConverters';
+import {throwIfSignalAborted} from './pdfPhase04Shared';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfBatchOperationsModalProps {
   open: boolean;
@@ -50,6 +48,12 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
   const [progress, setProgress] = useState<string>('');
   const [results, setResults] = useState<string[]>([]);
 
+  const {beginCancellableJob, cancelActiveJob, finishCancellableJob} = usePdfModalA11y({
+    open,
+    busy,
+    onClose,
+  });
+
   if (!open) return null;
 
   const loadSelectedPdfBytes = async (rec: OfficeFileRecord): Promise<Uint8Array> => {
@@ -63,14 +67,18 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
     setBusy(true);
     setResults([]);
     setProgress(`Starting batch operation on ${selectedPdfs.length} PDF(s)…`);
+    const signal = beginCancellableJob();
 
     try {
       if (action === 'merge') {
         const buffers: Uint8Array[] = [];
         for (let i = 0; i < selectedPdfs.length; i++) {
+          throwIfSignalAborted(signal, 'batch merge');
           setProgress(`Reading ${i + 1} of ${selectedPdfs.length}: ${selectedPdfs[i].name}`);
           buffers.push(await loadSelectedPdfBytes(selectedPdfs[i]));
+          await yieldToMainThread();
         }
+        throwIfSignalAborted(signal, 'batch merge');
         setProgress('Merging PDFs…');
         const merged = await mergePdfBytes(buffers);
         const outName = mergedName.trim().endsWith('.pdf')
@@ -87,10 +95,11 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
         let totalBefore = 0;
         let totalAfter = 0;
         for (let i = 0; i < selectedPdfs.length; i++) {
+          throwIfSignalAborted(signal, 'batch optimize');
           const rec = selectedPdfs[i];
           setProgress(`Optimizing ${i + 1} of ${selectedPdfs.length}: ${rec.name}`);
           const bytes = await loadSelectedPdfBytes(rec);
-          const res = await optimizePdfBytes(bytes, presetCfg);
+          const res = await optimizePdfBytes(bytes, presetCfg, signal);
           totalBefore += res.originalSize;
           totalAfter += res.optimizedSize;
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (${optPreset}-opt).pdf`;
@@ -98,6 +107,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
           logs.push(
             `${outName}: ${formatBytes(res.originalSize)} → ${formatBytes(res.optimizedSize)} (${res.savedBytes >= 0 ? `-${res.savedPercent}%` : 'compact'})`,
           );
+          await yieldToMainThread();
         }
         setResults(logs);
         onToast(
@@ -107,6 +117,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
       } else if (action === 'watermark') {
         const logs: string[] = [];
         for (let i = 0; i < selectedPdfs.length; i++) {
+          throwIfSignalAborted(signal, 'batch watermark');
           const rec = selectedPdfs[i];
           setProgress(`Stamping ${i + 1} of ${selectedPdfs.length}: ${rec.name}`);
           const bytes = await loadSelectedPdfBytes(rec);
@@ -133,21 +144,26 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (Stamped).pdf`;
           await onCreateVaultPdf(outName, stamped, rec.folderId ?? targetFolderId);
           logs.push(`Created "${outName}" (${formatBytes(stamped.byteLength)})`);
+          await yieldToMainThread();
         }
         setResults(logs);
         onToast(`Applied watermark/page numbers to ${selectedPdfs.length} PDF(s).`, 'success');
       } else if (action === 'export-md') {
+        const {default: JSZip} = await import('jszip');
         const zip = new JSZip();
         const logs: string[] = [];
         for (let i = 0; i < selectedPdfs.length; i++) {
+          throwIfSignalAborted(signal, 'batch Markdown export');
           const rec = selectedPdfs[i];
           setProgress(`Extracting Markdown ${i + 1} of ${selectedPdfs.length}: ${rec.name}`);
           const bytes = await loadSelectedPdfBytes(rec);
-          const {markdown, pageCount} = await pdfToTextAndMarkdown(bytes);
+          const {markdown, pageCount} = await pdfToTextAndMarkdown(bytes, signal);
           const mdName = `${rec.name.replace(/\.pdf$/i, '')}.md`;
           zip.file(mdName, markdown);
           logs.push(`Added "${mdName}" (${pageCount} page${pageCount === 1 ? '' : 's'})`);
+          await yieldToMainThread();
         }
+        throwIfSignalAborted(signal, 'batch Markdown export');
         const blob = await zip.generateAsync({type: 'blob'});
         await saveBlobToDevice(blob, 'batch-pdf-markdown.zip', 'pdf');
         setResults(logs);
@@ -155,25 +171,36 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
       } else if (action === 'flatten-scrub') {
         const logs: string[] = [];
         for (let i = 0; i < selectedPdfs.length; i++) {
+          throwIfSignalAborted(signal, 'batch flatten & scrub');
           const rec = selectedPdfs[i];
           setProgress(`Flattening & scrubbing ${i + 1} of ${selectedPdfs.length}: ${rec.name}`);
           const bytes = await loadSelectedPdfBytes(rec);
           const flattened = await flattenPdfBytes(bytes);
-          const scrubbed = await optimizePdfBytes(flattened, {
-            ...OPTIMIZE_PRESETS.print,
-            removeMetadata: true,
-            removeAttachments: true,
-          });
+          const scrubbed = await optimizePdfBytes(
+            flattened,
+            {
+              ...OPTIMIZE_PRESETS.print,
+              removeMetadata: true,
+              removeAttachments: true,
+            },
+            signal,
+          );
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (Clean Copy).pdf`;
           await onCreateVaultPdf(outName, scrubbed.bytes, rec.folderId ?? targetFolderId);
           logs.push(`Created "${outName}" (forms flattened, metadata & attachments scrubbed)`);
+          await yieldToMainThread();
         }
         setResults(logs);
         onToast(`Created ${selectedPdfs.length} flattened & scrubbed PDF copies.`, 'success');
       }
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Batch operation failed.', 'error');
+      if (err instanceof JobCancelledError) {
+        onToast('Batch PDF operation cancelled.', 'info');
+      } else {
+        onToast(err instanceof Error ? err.message : 'Batch operation failed.', 'error');
+      }
     } finally {
+      finishCancellableJob();
       setBusy(false);
       setProgress('');
     }
@@ -185,6 +212,9 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
       aria-modal="true"
       aria-label="Batch PDF Operations"
       data-testid="pdf-batch-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6"
     >
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
@@ -352,13 +382,24 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
 
         {/* Footer */}
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[38px] rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            Close
-          </button>
+          {busy ? (
+            <button
+              type="button"
+              data-testid="batch-cancel-btn"
+              onClick={cancelActiveJob}
+              className="min-h-[38px] rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
+            >
+              Cancel Batch
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[38px] rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              Close
+            </button>
+          )}
           <button
             type="button"
             disabled={busy || selectedPdfs.length === 0 || (action === 'merge' && selectedPdfs.length < 2)}

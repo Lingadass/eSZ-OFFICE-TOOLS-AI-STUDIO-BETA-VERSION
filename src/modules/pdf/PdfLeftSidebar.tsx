@@ -1,10 +1,17 @@
-import React from 'react';
+import React, {Suspense} from 'react';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import {BookOpen, Layers, Paperclip} from 'lucide-react';
 import type {PdfOutlineItem, PdfPageBaseSize} from './pdfViewerUtils';
 import {PdfPageThumbnailsSidebar} from './PdfPageThumbnailsSidebar';
-import {PdfBookmarksEditor} from './PdfBookmarksEditor';
-import {PdfAttachmentsAndLayersPanel} from './PdfAttachmentsAndLayersPanel';
+
+const PdfBookmarksEditor = React.lazy(() =>
+  import('./PdfBookmarksEditor').then((m) => ({default: m.PdfBookmarksEditor})),
+);
+const PdfAttachmentsAndLayersPanel = React.lazy(() =>
+  import('./PdfAttachmentsAndLayersPanel').then((m) => ({
+    default: m.PdfAttachmentsAndLayersPanel,
+  })),
+);
 
 const OUTLINE_INDENT_CLASSES = ['pl-2.5', 'pl-5', 'pl-7', 'pl-9', 'pl-11', 'pl-12', 'pl-14'] as const;
 
@@ -123,24 +130,32 @@ export const PdfLeftSidebar: React.FC<PdfLeftSidebarProps> = ({
             onToast={onToast}
           />
         ) : sidebarTab === 'attachments' || sidebarTab === 'layers' ? (
-          <PdfAttachmentsAndLayersPanel
-            mode={sidebarTab}
-            pdfBytes={pdfBytes}
-            isEditing={isEditing}
-            onApplyBytes={onApplyBytes}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={<p className="py-4 text-center text-xs text-slate-500">Loading panel…</p>}
+          >
+            <PdfAttachmentsAndLayersPanel
+              mode={sidebarTab}
+              pdfBytes={pdfBytes}
+              isEditing={isEditing}
+              onApplyBytes={onApplyBytes}
+              onToast={onToast}
+            />
+          </Suspense>
         ) : isEditing && pdfBytes && pdfDoc ? (
-          <PdfBookmarksEditor
-            pdfBytes={pdfBytes}
-            pdfDoc={pdfDoc}
-            outline={outline}
-            currentPage={currentPage}
-            numPages={numPages}
-            onJumpToPage={onSelectPage}
-            onApplyBytes={onApplyBytes}
-            onToast={onToast}
-          />
+          <Suspense
+            fallback={<p className="py-4 text-center text-xs text-slate-500">Loading outline…</p>}
+          >
+            <PdfBookmarksEditor
+              pdfBytes={pdfBytes}
+              pdfDoc={pdfDoc}
+              outline={outline}
+              currentPage={currentPage}
+              numPages={numPages}
+              onJumpToPage={onSelectPage}
+              onApplyBytes={onApplyBytes}
+              onToast={onToast}
+            />
+          </Suspense>
         ) : outline.length === 0 ? (
           <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
             <BookOpen className="mx-auto mb-2 h-5 w-5 text-slate-400" />

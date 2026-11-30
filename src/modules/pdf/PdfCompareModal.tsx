@@ -12,12 +12,15 @@ import {
 } from 'lucide-react';
 import type {OfficeFileRecord} from '../../core/types';
 import {loadFileBlob} from '../../core/storage/fileRepository';
+import {JobCancelledError} from '../../core/workers/workerPool';
 import {ensurePdfJsWorker, ensureValidPdfBytes} from './pdfEngine';
 import {
   comparePdfDocuments,
   computeVisualDiffRgba,
   type PdfCompareReport,
-} from './pdfPhase04';
+} from './pdfCompare';
+import {releaseCanvas} from './pdfPhase04Shared';
+import {usePdfModalA11y} from './usePdfModalA11y';
 
 interface PdfCompareModalProps {
   open: boolean;
@@ -52,22 +55,27 @@ export const PdfCompareModal: React.FC<PdfCompareModalProps> = ({
   const canvasARef = useRef<HTMLCanvasElement | null>(null);
   const canvasBRef = useRef<HTMLCanvasElement | null>(null);
 
+  usePdfModalA11y({open, busy: false, onClose});
+
   useEffect(() => {
     if (!open) {
       setReport(null);
       setDiffPercent(null);
+      releaseCanvas(overlayCanvasRef.current);
+      releaseCanvas(canvasARef.current);
+      releaseCanvas(canvasBRef.current);
     }
   }, [open]);
 
   // Run text comparison whenever secondBytes changes
   useEffect(() => {
     if (!open || !secondBytes) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoadingCompare(true);
     setPageNum(1);
-    comparePdfDocuments(pdfBytes, secondBytes)
+    comparePdfDocuments(pdfBytes, secondBytes, controller.signal)
       .then((res) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setReport(res);
           if (res.changedPages.length > 0) {
             setPageNum(res.changedPages[0]);
@@ -75,16 +83,16 @@ export const PdfCompareModal: React.FC<PdfCompareModalProps> = ({
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!controller.signal.aborted && !(err instanceof JobCancelledError)) {
           onToast(err instanceof Error ? err.message : 'PDF comparison failed.', 'error');
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingCompare(false);
+        if (!controller.signal.aborted) setLoadingCompare(false);
       });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [open, pdfBytes, secondBytes, onToast]);
 
@@ -118,73 +126,88 @@ export const PdfCompareModal: React.FC<PdfCompareModalProps> = ({
             return canvas;
           }
           const page = await doc.getPage(p);
-          const vp1 = page.getViewport({scale: 1});
-          const scale = Math.min(1.25, 860 / Math.max(1, vp1.width));
-          const vp = page.getViewport({scale});
-          canvas.width = Math.max(1, Math.floor(vp.width));
-          canvas.height = Math.max(1, Math.floor(vp.height));
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.fillStyle = '#FFFFFF';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
+          try {
+            const vp1 = page.getViewport({scale: 1});
+            const scale = Math.min(1.25, 860 / Math.max(1, vp1.width));
+            const vp = page.getViewport({scale});
+            canvas.width = Math.max(1, Math.floor(vp.width));
+            canvas.height = Math.max(1, Math.floor(vp.height));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({canvasContext: ctx, viewport: vp, canvas}).promise;
+            }
+          } finally {
+            page.cleanup();
           }
           return canvas;
         };
 
-        const [offA, offB] = await Promise.all([
-          renderPageOffscreen(docA, pageNum),
-          renderPageOffscreen(docB, pageNum),
-        ]);
-        if (cancelled) return;
+        let offA: HTMLCanvasElement | null = null;
+        let offB: HTMLCanvasElement | null = null;
+        let normA: HTMLCanvasElement | null = null;
+        let normB: HTMLCanvasElement | null = null;
+        try {
+          [offA, offB] = await Promise.all([
+            renderPageOffscreen(docA, pageNum),
+            renderPageOffscreen(docB, pageNum),
+          ]);
+          if (cancelled) return;
 
-        const targetW = Math.max(offA.width, offB.width);
-        const targetH = Math.max(offA.height, offB.height);
+          const targetW = Math.max(offA.width, offB.width);
+          const targetH = Math.max(offA.height, offB.height);
 
-        const normA = document.createElement('canvas');
-        normA.width = targetW;
-        normA.height = targetH;
-        const ctxNormA = normA.getContext('2d');
-        if (ctxNormA) {
-          ctxNormA.fillStyle = '#FFFFFF';
-          ctxNormA.fillRect(0, 0, targetW, targetH);
-          ctxNormA.drawImage(offA, 0, 0);
-        }
-
-        const normB = document.createElement('canvas');
-        normB.width = targetW;
-        normB.height = targetH;
-        const ctxNormB = normB.getContext('2d');
-        if (ctxNormB) {
-          ctxNormB.fillStyle = '#FFFFFF';
-          ctxNormB.fillRect(0, 0, targetW, targetH);
-          ctxNormB.drawImage(offB, 0, 0);
-        }
-
-        if (visualMode === 'overlay' && overlayCanvasRef.current && ctxNormA && ctxNormB) {
-          const outCanvas = overlayCanvasRef.current;
-          outCanvas.width = targetW;
-          outCanvas.height = targetH;
-          const outCtx = outCanvas.getContext('2d');
-          if (outCtx) {
-            const imgA = ctxNormA.getImageData(0, 0, targetW, targetH);
-            const imgB = ctxNormB.getImageData(0, 0, targetW, targetH);
-            const outImg = outCtx.createImageData(targetW, targetH);
-            const stats = computeVisualDiffRgba(imgA.data, imgB.data, outImg.data, threshold);
-            outCtx.putImageData(outImg, 0, 0);
-            if (!cancelled) setDiffPercent(stats.diffPercent);
+          normA = document.createElement('canvas');
+          normA.width = targetW;
+          normA.height = targetH;
+          const ctxNormA = normA.getContext('2d');
+          if (ctxNormA) {
+            ctxNormA.fillStyle = '#FFFFFF';
+            ctxNormA.fillRect(0, 0, targetW, targetH);
+            ctxNormA.drawImage(offA, 0, 0);
           }
-        } else if (visualMode === 'side-by-side') {
-          if (canvasARef.current) {
-            canvasARef.current.width = offA.width;
-            canvasARef.current.height = offA.height;
-            canvasARef.current.getContext('2d')?.drawImage(offA, 0, 0);
+
+          normB = document.createElement('canvas');
+          normB.width = targetW;
+          normB.height = targetH;
+          const ctxNormB = normB.getContext('2d');
+          if (ctxNormB) {
+            ctxNormB.fillStyle = '#FFFFFF';
+            ctxNormB.fillRect(0, 0, targetW, targetH);
+            ctxNormB.drawImage(offB, 0, 0);
           }
-          if (canvasBRef.current) {
-            canvasBRef.current.width = offB.width;
-            canvasBRef.current.height = offB.height;
-            canvasBRef.current.getContext('2d')?.drawImage(offB, 0, 0);
+
+          if (visualMode === 'overlay' && overlayCanvasRef.current && ctxNormA && ctxNormB) {
+            const outCanvas = overlayCanvasRef.current;
+            outCanvas.width = targetW;
+            outCanvas.height = targetH;
+            const outCtx = outCanvas.getContext('2d');
+            if (outCtx) {
+              const imgA = ctxNormA.getImageData(0, 0, targetW, targetH);
+              const imgB = ctxNormB.getImageData(0, 0, targetW, targetH);
+              const outImg = outCtx.createImageData(targetW, targetH);
+              const stats = computeVisualDiffRgba(imgA.data, imgB.data, outImg.data, threshold);
+              outCtx.putImageData(outImg, 0, 0);
+              if (!cancelled) setDiffPercent(stats.diffPercent);
+            }
+          } else if (visualMode === 'side-by-side') {
+            if (canvasARef.current) {
+              canvasARef.current.width = offA.width;
+              canvasARef.current.height = offA.height;
+              canvasARef.current.getContext('2d')?.drawImage(offA, 0, 0);
+            }
+            if (canvasBRef.current) {
+              canvasBRef.current.width = offB.width;
+              canvasBRef.current.height = offB.height;
+              canvasBRef.current.getContext('2d')?.drawImage(offB, 0, 0);
+            }
           }
+        } finally {
+          releaseCanvas(offA);
+          releaseCanvas(offB);
+          releaseCanvas(normA);
+          releaseCanvas(normB);
         }
       } catch {
         // Non-fatal visual render cancellation
@@ -243,6 +266,9 @@ export const PdfCompareModal: React.FC<PdfCompareModalProps> = ({
       aria-modal="true"
       aria-label="Compare two PDFs"
       data-testid="pdf-compare-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-5"
     >
       <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">

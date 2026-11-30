@@ -1,6 +1,7 @@
-import React from 'react';
+import React, {Suspense} from 'react';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import type {OfficeFileRecord} from '../../core/types';
+import {ErrorBoundary} from '../../shell/ErrorBoundary';
 import type {
   PdfAnnotationItem,
   PdfFormFieldInfo,
@@ -9,16 +10,34 @@ import type {
   PdfWatermarkConfig,
 } from './pdfTypes';
 import {useEditStore} from './useEditStore';
-import {PdfOrganizeModal} from './PdfOrganizeModal';
-import {PdfFindReplaceRedactModal} from './PdfFindReplaceRedactModal';
-import {PdfFormsAndSignModal} from './PdfFormsAndSignModal';
-import {PdfSecurityAndConvertModal} from './PdfSecurityAndConvertModal';
-import {PdfCompareModal} from './PdfCompareModal';
-import {PdfOptimizeAndAuditModal} from './PdfOptimizeAndAuditModal';
-import {PdfOverlaysModal, type PdfOverlayTab} from './PdfOverlaysModal';
+import type {PdfOverlayTab} from './PdfOverlaysModal';
 import {PdfCoachMarks} from './PdfCoachMarks';
-import {PdfVersionSnapshotsModal} from './PdfVersionSnapshotsModal';
 import type {PdfVersionSnapshotMeta} from './usePdfSafetyAndRecovery';
+
+const PdfOrganizeModal = React.lazy(() =>
+  import('./PdfOrganizeModal').then((m) => ({default: m.PdfOrganizeModal})),
+);
+const PdfFindReplaceRedactModal = React.lazy(() =>
+  import('./PdfFindReplaceRedactModal').then((m) => ({default: m.PdfFindReplaceRedactModal})),
+);
+const PdfFormsAndSignModal = React.lazy(() =>
+  import('./PdfFormsAndSignModal').then((m) => ({default: m.PdfFormsAndSignModal})),
+);
+const PdfSecurityAndConvertModal = React.lazy(() =>
+  import('./PdfSecurityAndConvertModal').then((m) => ({default: m.PdfSecurityAndConvertModal})),
+);
+const PdfCompareModal = React.lazy(() =>
+  import('./PdfCompareModal').then((m) => ({default: m.PdfCompareModal})),
+);
+const PdfOptimizeAndAuditModal = React.lazy(() =>
+  import('./PdfOptimizeAndAuditModal').then((m) => ({default: m.PdfOptimizeAndAuditModal})),
+);
+const PdfOverlaysModal = React.lazy(() =>
+  import('./PdfOverlaysModal').then((m) => ({default: m.PdfOverlaysModal})),
+);
+const PdfVersionSnapshotsModal = React.lazy(() =>
+  import('./PdfVersionSnapshotsModal').then((m) => ({default: m.PdfVersionSnapshotsModal})),
+);
 
 export interface PdfModalsHostProps {
   fileId: string;
@@ -126,153 +145,179 @@ export const PdfModalsHost: React.FC<PdfModalsHostProps> = ({
   setCommentsOpen,
   pdfForms,
   onToast,
-}) => (
-  <>
-    {isEditing && pdfBytes && (
-      <PdfOrganizeModal
-        open={organizeOpen}
-        onClose={() => setOrganizeOpen(false)}
-        fileName={fileName}
-        pdfBytes={pdfBytes}
-        pdfDoc={pdfDoc}
-        initialPage={currentPage}
-        vaultPdfFiles={vaultPdfFiles}
-        onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
-        onCreateNewPdf={async (name, bytes) => {
-          await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
-        }}
-        onToast={onToast}
-      />
-    )}
+}) => {
+  const closeAllModals = () => {
+    setOrganizeOpen(false);
+    setFindReplaceModal((m) => ({...m, open: false}));
+    setFormsModal((m) => ({...m, open: false}));
+    setSecurityModal((m) => ({...m, open: false}));
+    setCompareOpen(false);
+    setOptimizeAuditModal((m) => ({...m, open: false}));
+    setOverlaysModal((m) => ({...m, open: false}));
+    setVersionsOpen(false);
+  };
 
-    {isEditing && pdfBytes && (
-      <PdfFindReplaceRedactModal
-        open={findReplaceModal.open}
-        initialTab={findReplaceModal.tab}
-        fileId={fileId}
-        pdfBytes={pdfBytes}
-        pdfDoc={pdfDoc}
-        activePassword={activePassword}
-        pendingRedactions={pendingRedactions}
-        onClose={() => setFindReplaceModal((m) => ({...m, open: false}))}
-        onJumpToPage={onJumpToPage}
-        onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
-        onToast={onToast}
-      />
-    )}
+  const activeModalKey = `${organizeOpen}-${findReplaceModal.open}-${formsModal.open}-${securityModal.open}-${compareOpen}-${optimizeAuditModal.open}-${overlaysModal.open}-${versionsOpen}`;
 
-    {pdfBytes && (
-      <PdfFormsAndSignModal
-        open={formsModal.open}
-        initialTab={formsModal.tab}
-        onClose={() => {
-          setFormsModal((m) => ({...m, open: false}));
-          pdfForms.setPendingSignFieldId(null);
-        }}
-        pdfBytes={pdfBytes}
-        onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
-        onReadySignature={onReadySignature}
-        onToast={onToast}
-        liveFields={pdfForms.fields}
-        targetSignatureFieldId={pdfForms.pendingSignFieldId}
-        unsignedSignatureFields={pdfForms.unsignedSignatureFields}
-        onStampSignatureField={pdfForms.stampSignatureIntoField}
-        onOpenFormDesigner={() => {
-          if (!isEditing) onEnterEdit();
-          pdfForms.setFormsDesignerOpen(true);
-          setCommentsOpen(false);
-        }}
-        onAutoFillForm={pdfForms.handleAutoFill}
-        onExportFormData={pdfForms.handleExportFormData}
-        onImportFormData={(file) => void pdfForms.handleImportFormData(file)}
-      />
-    )}
+  return (
+    <>
+      <ErrorBoundary
+        variant="modal"
+        label="PDF tool dialog"
+        resetKey={activeModalKey}
+        onReset={closeAllModals}
+      >
+        <Suspense fallback={null}>
+          {isEditing && pdfBytes && organizeOpen && (
+            <PdfOrganizeModal
+              open={organizeOpen}
+              onClose={() => setOrganizeOpen(false)}
+              fileName={fileName}
+              pdfBytes={pdfBytes}
+              pdfDoc={pdfDoc}
+              initialPage={currentPage}
+              vaultPdfFiles={vaultPdfFiles}
+              onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
+              onCreateNewPdf={async (name, bytes) => {
+                await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
+              }}
+              onToast={onToast}
+            />
+          )}
 
-    {isEditing && pdfBytes && (
-      <PdfSecurityAndConvertModal
-        open={securityModal.open}
-        initialTab={securityModal.tab}
-        onClose={() => setSecurityModal((m) => ({...m, open: false}))}
-        fileName={fileName}
-        numPages={numPages}
-        pdfBytes={pdfBytes}
-        currentPassword={activePassword}
-        pendingRedactions={pendingRedactions}
-        onApplyBytes={(next, summary, nextPw) => onApplyBytes(next, summary, nextPw)}
-        onClearRedactions={() => {
-          const store = useEditStore.getState();
-          const currentAnns = store.docs[fileId]?.history.present.annotations ?? [];
-          store.replaceAnnotations(
-            fileId,
-            currentAnns.filter((a) => a.tool !== 'redact'),
-            false,
-          );
-        }}
-        onCreateNewPdf={async (name, bytes) => {
-          await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
-        }}
-        onCreateVaultFile={async (name, moduleType, bytes) => {
-          await onCreateFileFromBytes(name, moduleType, bytes, folderId, true);
-        }}
-        onToast={onToast}
-      />
-    )}
+          {isEditing && pdfBytes && findReplaceModal.open && (
+            <PdfFindReplaceRedactModal
+              open={findReplaceModal.open}
+              initialTab={findReplaceModal.tab}
+              fileId={fileId}
+              pdfBytes={pdfBytes}
+              pdfDoc={pdfDoc}
+              activePassword={activePassword}
+              pendingRedactions={pendingRedactions}
+              onClose={() => setFindReplaceModal((m) => ({...m, open: false}))}
+              onJumpToPage={onJumpToPage}
+              onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
+              onToast={onToast}
+            />
+          )}
 
-    {pdfBytes && (
-      <PdfCompareModal
-        open={compareOpen}
-        onClose={() => setCompareOpen(false)}
-        fileName={fileName}
-        pdfBytes={pdfBytes}
-        vaultPdfFiles={vaultPdfFiles}
-        onToast={onToast}
-      />
-    )}
+          {pdfBytes && formsModal.open && (
+            <PdfFormsAndSignModal
+              open={formsModal.open}
+              initialTab={formsModal.tab}
+              onClose={() => {
+                setFormsModal((m) => ({...m, open: false}));
+                pdfForms.setPendingSignFieldId(null);
+              }}
+              pdfBytes={pdfBytes}
+              onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
+              onReadySignature={onReadySignature}
+              onToast={onToast}
+              liveFields={pdfForms.fields}
+              targetSignatureFieldId={pdfForms.pendingSignFieldId}
+              unsignedSignatureFields={pdfForms.unsignedSignatureFields}
+              onStampSignatureField={pdfForms.stampSignatureIntoField}
+              onOpenFormDesigner={() => {
+                if (!isEditing) onEnterEdit();
+                pdfForms.setFormsDesignerOpen(true);
+                setCommentsOpen(false);
+              }}
+              onAutoFillForm={pdfForms.handleAutoFill}
+              onExportFormData={pdfForms.handleExportFormData}
+              onImportFormData={(file) => void pdfForms.handleImportFormData(file)}
+            />
+          )}
 
-    {pdfBytes && (
-      <PdfOptimizeAndAuditModal
-        open={optimizeAuditModal.open}
-        initialTab={optimizeAuditModal.tab}
-        onClose={() => setOptimizeAuditModal((m) => ({...m, open: false}))}
-        fileName={fileName}
-        pdfBytes={pdfBytes}
-        onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
-        onCreateNewPdf={async (name, bytes) => {
-          await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
-        }}
-        onToast={onToast}
-      />
-    )}
+          {isEditing && pdfBytes && securityModal.open && (
+            <PdfSecurityAndConvertModal
+              open={securityModal.open}
+              initialTab={securityModal.tab}
+              onClose={() => setSecurityModal((m) => ({...m, open: false}))}
+              fileName={fileName}
+              numPages={numPages}
+              pdfBytes={pdfBytes}
+              currentPassword={activePassword}
+              pendingRedactions={pendingRedactions}
+              onApplyBytes={(next, summary, nextPw) => onApplyBytes(next, summary, nextPw)}
+              onClearRedactions={() => {
+                const store = useEditStore.getState();
+                const currentAnns = store.docs[fileId]?.history.present.annotations ?? [];
+                store.replaceAnnotations(
+                  fileId,
+                  currentAnns.filter((a) => a.tool !== 'redact'),
+                  false,
+                );
+              }}
+              onCreateNewPdf={async (name, bytes) => {
+                await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
+              }}
+              onCreateVaultFile={async (name, moduleType, bytes) => {
+                await onCreateFileFromBytes(name, moduleType, bytes, folderId, true);
+              }}
+              onToast={onToast}
+            />
+          )}
 
-    {isEditing && pdfBytes && (
-      <PdfOverlaysModal
-        open={overlaysModal.open}
-        initialTab={overlaysModal.tab}
-        onClose={() => setOverlaysModal((m) => ({...m, open: false}))}
-        fileName={fileName}
-        pdfBytes={pdfBytes}
-        pdfDoc={pdfDoc}
-        numPages={numPages}
-        initialPage={currentPage}
-        activePassword={activePassword}
-        initialWatermark={watermark}
-        initialHeaderFooter={headerFooter}
-        initialPageNumbers={pageNumbers}
-        onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
-        onToast={onToast}
-      />
-    )}
+          {pdfBytes && compareOpen && (
+            <PdfCompareModal
+              open={compareOpen}
+              onClose={() => setCompareOpen(false)}
+              fileName={fileName}
+              pdfBytes={pdfBytes}
+              vaultPdfFiles={vaultPdfFiles}
+              onToast={onToast}
+            />
+          )}
 
-    <PdfCoachMarks visible={isEditing && !presentationMode && Boolean(pdfDoc)} />
+          {pdfBytes && optimizeAuditModal.open && (
+            <PdfOptimizeAndAuditModal
+              open={optimizeAuditModal.open}
+              initialTab={optimizeAuditModal.tab}
+              onClose={() => setOptimizeAuditModal((m) => ({...m, open: false}))}
+              fileName={fileName}
+              pdfBytes={pdfBytes}
+              onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
+              onCreateNewPdf={async (name, bytes) => {
+                await onCreateFileFromBytes(name, 'pdf', bytes, folderId, true);
+              }}
+              onToast={onToast}
+            />
+          )}
 
-    <PdfVersionSnapshotsModal
-      open={versionsOpen}
-      onClose={() => setVersionsOpen(false)}
-      fileName={fileName}
-      snapshots={snapshots}
-      onRestoreSnapshot={onRestoreSnapshot}
-      onRevertToOriginal={onRevertToOriginal}
-      onCaptureManualSnapshot={onCaptureManualSnapshot}
-    />
-  </>
-);
+          {isEditing && pdfBytes && overlaysModal.open && (
+            <PdfOverlaysModal
+              open={overlaysModal.open}
+              initialTab={overlaysModal.tab}
+              onClose={() => setOverlaysModal((m) => ({...m, open: false}))}
+              fileName={fileName}
+              pdfBytes={pdfBytes}
+              pdfDoc={pdfDoc}
+              numPages={numPages}
+              initialPage={currentPage}
+              activePassword={activePassword}
+              initialWatermark={watermark}
+              initialHeaderFooter={headerFooter}
+              initialPageNumbers={pageNumbers}
+              onApplyBytes={(next, summary) => onApplyBytes(next, summary)}
+              onToast={onToast}
+            />
+          )}
+
+          {versionsOpen && (
+            <PdfVersionSnapshotsModal
+              open={versionsOpen}
+              onClose={() => setVersionsOpen(false)}
+              fileName={fileName}
+              snapshots={snapshots}
+              onRestoreSnapshot={onRestoreSnapshot}
+              onRevertToOriginal={onRevertToOriginal}
+              onCaptureManualSnapshot={onCaptureManualSnapshot}
+            />
+          )}
+        </Suspense>
+      </ErrorBoundary>
+
+      <PdfCoachMarks visible={isEditing && !presentationMode && Boolean(pdfDoc)} />
+    </>
+  );
+};
