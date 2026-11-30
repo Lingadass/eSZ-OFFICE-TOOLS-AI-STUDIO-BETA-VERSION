@@ -1,4 +1,4 @@
-import React, {useRef} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -7,6 +7,7 @@ import {
   BarChart3,
   Bold,
   Check,
+  ChevronDown,
   Circle,
   Copy,
   Download,
@@ -30,9 +31,11 @@ import {
   Printer,
   Redo2,
   Save,
+  Shapes,
   Sparkles,
   Square,
   Star,
+  Strikethrough,
   Table2,
   Trash2,
   Triangle,
@@ -43,6 +46,13 @@ import {
   Wand2,
 } from 'lucide-react';
 import {SLIDE_THEMES} from './slidesPure';
+import {
+  SHAPE_CATALOG,
+  getCurvedConnectorSvgPath,
+  getShapePolygonPoints,
+  polygonPointsToSvgString,
+  type ShapeCategory,
+} from './slidesShapes';
 import {
   SLIDE_FONT_FAMILIES,
   SLIDE_FONT_SIZES,
@@ -68,6 +78,7 @@ interface SlidesRibbonProps {
   aspectRatio?: SlideAspectRatio;
   slideTransition: SlideTransitionKind;
   slideBackground: string;
+  hasSlideGradient?: boolean;
   selectedElement: SlideElement | null;
   selectedCount?: number;
   viewMode?: SlideViewMode;
@@ -100,6 +111,7 @@ interface SlidesRibbonProps {
   onSelectTheme: (themeId: string) => void;
   onChangeAspectRatio?: (ratio: SlideAspectRatio) => void;
   onChangeBackground: (hex: string) => void;
+  onToggleSlideGradient?: () => void;
   onChangeTransition: (transition: SlideTransitionKind) => void;
   onApplyTransitionAll: (transition: SlideTransitionKind) => void;
   onStartPresent: (fromStart: boolean) => void;
@@ -180,6 +192,7 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   aspectRatio = '16:9',
   slideTransition,
   slideBackground,
+  hasSlideGradient = false,
   selectedElement,
   selectedCount = selectedElement ? 1 : 0,
   viewMode = 'normal',
@@ -212,6 +225,7 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   onSelectTheme,
   onChangeAspectRatio,
   onChangeBackground,
+  onToggleSlideGradient,
   onChangeTransition,
   onApplyTransitionAll,
   onStartPresent,
@@ -221,6 +235,117 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   onDoneEditing,
 }) => {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const shapesBtnRef = useRef<HTMLButtonElement | null>(null);
+  const shapesMenuRef = useRef<HTMLDivElement | null>(null);
+  const [shapesMenuPos, setShapesMenuPos] = useState<{left: number; top: number} | null>(null);
+
+  useEffect(() => {
+    if (!shapesMenuPos) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        shapesMenuRef.current?.contains(target) ||
+        shapesBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setShapesMenuPos(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShapesMenuPos(null);
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [shapesMenuPos]);
+
+  const toggleShapesGallery = () => {
+    if (shapesMenuPos) {
+      setShapesMenuPos(null);
+      return;
+    }
+    const rect = shapesBtnRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const left = Math.max(12, Math.min(vw - 292, rect.left));
+    setShapesMenuPos({left, top: rect.bottom + 6});
+  };
+
+  const renderShapeGlyph = (kind: ShapeKind) => {
+    const poly = getShapePolygonPoints(kind, 24, 18);
+    if (poly) {
+      return (
+        <polygon
+          points={polygonPointsToSvgString(poly)}
+          fill="currentColor"
+          fillOpacity={0.18}
+          stroke="currentColor"
+          strokeWidth={1.6}
+          strokeLinejoin="round"
+        />
+      );
+    }
+    if (kind === 'ellipse') {
+      return (
+        <ellipse
+          cx={12}
+          cy={9}
+          rx={10}
+          ry={7}
+          fill="currentColor"
+          fillOpacity={0.18}
+          stroke="currentColor"
+          strokeWidth={1.6}
+        />
+      );
+    }
+    if (kind === 'rounded-rect') {
+      return (
+        <rect
+          x={2}
+          y={2}
+          width={20}
+          height={14}
+          rx={4}
+          fill="currentColor"
+          fillOpacity={0.18}
+          stroke="currentColor"
+          strokeWidth={1.6}
+        />
+      );
+    }
+    if (kind === 'line') {
+      return <line x1={2} y1={9} x2={22} y2={9} stroke="currentColor" strokeWidth={2} strokeLinecap="round" />;
+    }
+    if (kind === 'curved-line') {
+      return (
+        <path
+          d={getCurvedConnectorSvgPath(22, 16)}
+          transform="translate(1 1)"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+        />
+      );
+    }
+    return (
+      <rect
+        x={2}
+        y={2}
+        width={20}
+        height={14}
+        fill="currentColor"
+        fillOpacity={0.18}
+        stroke="currentColor"
+        strokeWidth={1.6}
+      />
+    );
+  };
+
   const textEl = selectedElement?.type === 'text' ? selectedElement : null;
   const fontOptions =
     textEl?.fontFamily && !SLIDE_FONT_FAMILIES.includes(textEl.fontFamily)
@@ -450,6 +575,14 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               >
                 <Underline className="h-3.5 w-3.5" />
               </ToolBtn>
+              <ToolBtn
+                disabled={!textEl}
+                active={Boolean(textEl?.strikethrough)}
+                onClick={() => onUpdateSelectedElement({strikethrough: !textEl?.strikethrough})}
+                title="Strikethrough"
+              >
+                <Strikethrough className="h-3.5 w-3.5" />
+              </ToolBtn>
               <label
                 title="Text color"
                 className={`inline-flex h-7 items-center gap-0.5 rounded border border-slate-200 px-1 dark:border-slate-700 ${
@@ -652,6 +785,23 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               <ToolBtn onClick={() => onAddShape('line')} title="Insert divider line" label="Line">
                 <Minus className="h-3.5 w-3.5" />
               </ToolBtn>
+              <button
+                ref={shapesBtnRef}
+                type="button"
+                aria-expanded={Boolean(shapesMenuPos)}
+                aria-haspopup="menu"
+                onClick={toggleShapesGallery}
+                title="Browse all 17 vector shapes, arrows, and callouts"
+                className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded border px-2 text-xs font-medium transition-colors ${
+                  shapesMenuPos
+                    ? 'border-orange-500 bg-orange-50 text-orange-800 dark:border-orange-500 dark:bg-orange-950/60 dark:text-orange-300'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Shapes className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                <span>More Shapes</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
             </RibbonGroup>
 
             <RibbonGroup label="Charts">
@@ -759,6 +909,20 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
                   className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
                 />
               </label>
+              {onToggleSlideGradient && (
+                <ToolBtn
+                  active={hasSlideGradient}
+                  onClick={onToggleSlideGradient}
+                  title={
+                    hasSlideGradient
+                      ? 'Clear slide background gradient'
+                      : 'Apply theme linear gradient to slide background'
+                  }
+                  label="Gradient"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                </ToolBtn>
+              )}
               <ToolBtn
                 onClick={() => onOpenDialog('master')}
                 title="Configure Slide Master footer, slide numbers, and accent bar"
@@ -838,6 +1002,59 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
           </>
         )}
       </div>
+
+      {/* Fixed-position 17-shape gallery popover so overflow-x-auto never clips it */}
+      {shapesMenuPos && (
+        <div
+          ref={shapesMenuRef}
+          role="menu"
+          aria-label="Vector shape gallery"
+          data-testid="slides-shapes-gallery"
+          style={{left: `${Math.round(shapesMenuPos.left)}px`, top: `${Math.round(shapesMenuPos.top)}px`}}
+          className="fixed z-50 w-72 rounded-xl border border-slate-200 bg-white p-3 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        >
+          {(
+            [
+              ['basic', 'Basic Shapes'],
+              ['arrows', 'Block Arrows'],
+              ['callouts', 'Callouts & Stars'],
+              ['lines', 'Lines & Connectors'],
+            ] as Array<[ShapeCategory, string]>
+          ).map(([cat, title]) => {
+            const entries = SHAPE_CATALOG.filter((item) => item.category === cat);
+            return (
+              <div key={cat} className="mb-2.5 last:mb-0">
+                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                  {title}
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {entries.map((entry) => (
+                    <button
+                      key={entry.kind}
+                      type="button"
+                      role="menuitem"
+                      title={entry.label}
+                      aria-label={`Insert ${entry.label}`}
+                      onClick={() => {
+                        onAddShape(entry.kind);
+                        setShapesMenuPos(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-0.5 rounded-lg border border-transparent p-1.5 text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-700 dark:text-slate-200 dark:hover:border-orange-800 dark:hover:bg-orange-950/40 dark:hover:text-orange-300"
+                    >
+                      <svg viewBox="0 0 24 18" className="h-4 w-5">
+                        {renderShapeGlyph(entry.kind)}
+                      </svg>
+                      <span className="max-w-full truncate text-[9px] font-medium">
+                        {entry.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

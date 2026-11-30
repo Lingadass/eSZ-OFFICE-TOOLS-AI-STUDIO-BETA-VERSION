@@ -977,6 +977,18 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
           ensureEdit();
           handleAddShape('arrow-right');
           break;
+        case 'slides.insert.star':
+          ensureEdit();
+          handleAddShape('star');
+          break;
+        case 'slides.insert.callout':
+          ensureEdit();
+          handleAddShape('callout');
+          break;
+        case 'slides.insert.connector':
+          ensureEdit();
+          handleAddShape('curved-line');
+          break;
         case 'slides.insert.image':
           ensureEdit();
           replaceImageTargetRef.current = null;
@@ -989,6 +1001,16 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
         case 'slides.insert.chart':
           ensureEdit();
           setOpenDialog('chart');
+          break;
+        case 'slides.style.toggle-shadow':
+          ensureEdit();
+          if (primarySelected && !primarySelected.locked) {
+            handleUpdateSingleElement(primarySelected.id, {
+              shadow: primarySelected.shadow?.enabled
+                ? undefined
+                : {enabled: true, color: '#0F172A', blur: 14, offsetX: 0, offsetY: 6, opacity: 0.2},
+            });
+          }
           break;
         case 'slides.arrange.group':
           ensureEdit();
@@ -1088,8 +1110,10 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
       handleToggleFormatPainter,
       handleToggleHideSlide,
       handleUngroupSelection,
+      handleUpdateSingleElement,
       onEnterEdit,
       persistDeck,
+      primarySelected,
     ],
   );
 
@@ -1254,6 +1278,7 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
           aspectRatio={deck.aspectRatio}
           slideTransition={activeSlide.transition}
           slideBackground={activeSlide.background}
+          hasSlideGradient={Boolean(activeSlide.backgroundGradient)}
           selectedElement={primarySelected}
           selectedCount={selectedElements.length}
           viewMode={viewMode}
@@ -1303,8 +1328,24 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
             useSlidesStore.getState().dispatch(fileId, {
               type: 'updateSlide',
               slideId: activeSlide.id,
-              patch: {background: hex},
+              patch: {background: hex, backgroundGradient: undefined},
               coalesceKey: `bg:${activeSlide.id}`,
+            })
+          }
+          onToggleSlideGradient={() =>
+            useSlidesStore.getState().dispatch(fileId, {
+              type: 'updateSlide',
+              slideId: activeSlide.id,
+              patch: {
+                backgroundGradient: activeSlide.backgroundGradient
+                  ? undefined
+                  : {
+                      type: 'linear',
+                      from: activeTheme.background,
+                      to: activeTheme.surface,
+                      angle: 135,
+                    },
+              },
             })
           }
           onChangeTransition={(tr: SlideTransitionKind) =>
@@ -1665,6 +1706,7 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
                 onChangeTab={(t) => useSlidesStore.getState().setInspectorTab(fileId, t)}
                 slide={activeSlide}
                 slides={deck.slides}
+                themeId={deck.themeId}
                 sections={deck.sections}
                 selectedElements={selectedElements}
                 selectedIds={selection}

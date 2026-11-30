@@ -635,14 +635,22 @@ export function extractFormatStyle(el: SlideElement): SlidesFormatStyle {
     return {
       sourceType: 'text',
       opacity: el.opacity,
+      shadow: el.shadow ? {...el.shadow} : undefined,
       fontFamily: el.fontFamily,
       fontSize: el.fontSize,
       bold: el.bold,
       italic: el.italic,
       underline: el.underline,
+      strikethrough: el.strikethrough,
       align: el.align,
+      verticalAlign: el.verticalAlign,
+      letterSpacing: el.letterSpacing,
+      textTransform: el.textTransform,
       color: el.color,
       fill: el.fill,
+      borderColor: el.borderColor,
+      borderWidth: el.borderWidth,
+      cornerRadius: el.cornerRadius,
       lineHeight: el.lineHeight,
     };
   }
@@ -650,17 +658,35 @@ export function extractFormatStyle(el: SlideElement): SlidesFormatStyle {
     return {
       sourceType: 'shape',
       opacity: el.opacity,
+      shadow: el.shadow ? {...el.shadow} : undefined,
       fill: el.fill,
+      gradientFill: el.gradientFill ? {...el.gradientFill} : undefined,
       stroke: el.stroke,
       strokeWidth: el.strokeWidth,
+      dashStyle: el.dashStyle,
       cornerRadius: el.cornerRadius,
       labelColor: el.labelColor,
+      labelFontSize: el.labelFontSize,
+      labelBold: el.labelBold,
+    };
+  }
+  if (el.type === 'image') {
+    return {
+      sourceType: 'image',
+      opacity: el.opacity,
+      shadow: el.shadow ? {...el.shadow} : undefined,
+      cornerRadius: el.cornerRadius,
+      maskShape: el.maskShape,
+      objectFit: el.objectFit,
+      borderColor: el.borderColor,
+      borderWidth: el.borderWidth,
+      filters: el.filters ? {...el.filters} : undefined,
     };
   }
   return {
     sourceType: el.type,
     opacity: el.opacity,
-    cornerRadius: el.type === 'image' ? el.cornerRadius : undefined,
+    shadow: el.shadow ? {...el.shadow} : undefined,
   };
 }
 
@@ -671,6 +697,7 @@ export function buildFormatStylePatch(
   if (target.locked) return null;
   const patch: Record<string, unknown> = {};
   if (style.opacity !== undefined) patch.opacity = style.opacity;
+  if (style.shadow !== undefined) patch.shadow = {...style.shadow};
 
   if (target.type === 'text' && style.sourceType === 'text') {
     if (style.fontFamily !== undefined) patch.fontFamily = style.fontFamily;
@@ -678,18 +705,34 @@ export function buildFormatStylePatch(
     if (style.bold !== undefined) patch.bold = style.bold;
     if (style.italic !== undefined) patch.italic = style.italic;
     if (style.underline !== undefined) patch.underline = style.underline;
+    if (style.strikethrough !== undefined) patch.strikethrough = style.strikethrough;
     if (style.align !== undefined) patch.align = style.align;
+    if (style.verticalAlign !== undefined) patch.verticalAlign = style.verticalAlign;
+    if (style.letterSpacing !== undefined) patch.letterSpacing = style.letterSpacing;
+    if (style.textTransform !== undefined) patch.textTransform = style.textTransform;
     if (style.color !== undefined) patch.color = style.color;
     if (style.fill !== undefined) patch.fill = style.fill;
+    if (style.borderColor !== undefined) patch.borderColor = style.borderColor;
+    if (style.borderWidth !== undefined) patch.borderWidth = style.borderWidth;
+    if (style.cornerRadius !== undefined) patch.cornerRadius = style.cornerRadius;
     if (style.lineHeight !== undefined) patch.lineHeight = style.lineHeight;
   } else if (target.type === 'shape' && style.sourceType === 'shape') {
     if (style.fill !== undefined) patch.fill = style.fill;
+    patch.gradientFill = style.gradientFill ? {...style.gradientFill} : undefined;
     if (style.stroke !== undefined) patch.stroke = style.stroke;
     if (style.strokeWidth !== undefined) patch.strokeWidth = style.strokeWidth;
+    if (style.dashStyle !== undefined) patch.dashStyle = style.dashStyle;
     if (style.cornerRadius !== undefined) patch.cornerRadius = style.cornerRadius;
     if (style.labelColor !== undefined) patch.labelColor = style.labelColor;
-  } else if (target.type === 'image' && style.cornerRadius !== undefined) {
-    patch.cornerRadius = style.cornerRadius;
+    if (style.labelFontSize !== undefined) patch.labelFontSize = style.labelFontSize;
+    if (style.labelBold !== undefined) patch.labelBold = style.labelBold;
+  } else if (target.type === 'image') {
+    if (style.cornerRadius !== undefined) patch.cornerRadius = style.cornerRadius;
+    if (style.maskShape !== undefined) patch.maskShape = style.maskShape;
+    if (style.objectFit !== undefined) patch.objectFit = style.objectFit;
+    if (style.borderColor !== undefined) patch.borderColor = style.borderColor;
+    if (style.borderWidth !== undefined) patch.borderWidth = style.borderWidth;
+    if (style.filters !== undefined) patch.filters = {...style.filters};
   }
 
   return Object.keys(patch).length > 0 ? patch : null;

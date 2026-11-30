@@ -86,7 +86,16 @@ export type SlidesCommand =
       patch: Partial<
         Pick<
           SlideItem,
-          'background' | 'transition' | 'notes' | 'hidden' | 'name' | 'sectionId' | 'guides' | 'layout'
+          | 'background'
+          | 'backgroundGradient'
+          | 'backgroundImage'
+          | 'transition'
+          | 'notes'
+          | 'hidden'
+          | 'name'
+          | 'sectionId'
+          | 'guides'
+          | 'layout'
         >
       >;
       coalesceKey?: string;
@@ -902,8 +911,25 @@ export function executeSlidesCommand(
       const slideRec = slide as unknown as Record<string, unknown>;
       const before: Record<string, unknown> = {};
       const after: Record<string, unknown> = {};
+      let nextAssets = deck.assets ?? {};
+      const patchCopy: Record<string, unknown> = {...cmd.patch};
+
+      // Externalize backgroundImage data URLs into deck.assets so undo history stays lean
+      const bgImg = patchCopy.backgroundImage as
+        | {src?: string; assetId?: string; fit?: 'cover' | 'contain'; opacity?: number}
+        | undefined;
+      if (bgImg && typeof bgImg.src === 'string' && bgImg.src.startsWith('data:image/')) {
+        const reg = registerDeckAsset(nextAssets, bgImg.src);
+        nextAssets = reg.assets;
+        patchCopy.backgroundImage = {
+          ...bgImg,
+          assetId: reg.assetId,
+          src: '',
+        };
+      }
+
       let hasDiff = false;
-      for (const [k, v] of Object.entries(cmd.patch)) {
+      for (const [k, v] of Object.entries(patchCopy)) {
         if (slideRec[k] !== v) {
           before[k] = slideRec[k];
           after[k] = v;
@@ -912,7 +938,8 @@ export function executeSlidesCommand(
       }
       if (!hasDiff) return {deck, entry: null};
       const op: SlidesDiffOp = {kind: 'slide-patch', slideId: cmd.slideId, before, after};
-      const nextDeck = applyDiffOp(deck, op, 'redo');
+      const deckWithAssets = nextAssets !== deck.assets ? {...deck, assets: nextAssets} : deck;
+      const nextDeck = applyDiffOp(deckWithAssets, op, 'redo');
       return {
         deck: nextDeck,
         entry: mkEntry(cmd.label ?? 'Update slide', op, selectionBefore, cmd.coalesceKey),

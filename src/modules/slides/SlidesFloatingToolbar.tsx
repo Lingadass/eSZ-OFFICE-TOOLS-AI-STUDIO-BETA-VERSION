@@ -4,6 +4,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Circle,
   Copy,
   FlipHorizontal2,
   FlipVertical2,
@@ -13,12 +14,15 @@ import {
   Minus,
   Paintbrush,
   Plus,
+  Sparkles,
+  Strikethrough,
   Trash2,
+  Underline,
   Ungroup,
   Unlock,
 } from 'lucide-react';
 import type {AlignKind, DistributeAxis} from './slidesGeometry';
-import type {SlideElement} from './slidesTypes';
+import type {ImageMaskShape, SlideElement} from './slidesTypes';
 
 export interface SelectionScreenRect {
   left: number;
@@ -129,6 +133,26 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
           >
             <Italic className="h-3.5 w-3.5" />
           </button>
+          <button
+            type="button"
+            title="Underline"
+            aria-label="Underline"
+            aria-pressed={Boolean(single.underline)}
+            onClick={() => onUpdateElement(single.id, {underline: !single.underline})}
+            className={`${btnCls} ${single.underline ? activeCls : ''}`}
+          >
+            <Underline className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Strikethrough"
+            aria-label="Strikethrough"
+            aria-pressed={Boolean(single.strikethrough)}
+            onClick={() => onUpdateElement(single.id, {strikethrough: !single.strikethrough})}
+            className={`${btnCls} ${single.strikethrough ? activeCls : ''}`}
+          >
+            <Strikethrough className="h-3.5 w-3.5" />
+          </button>
           <label
             title="Text color"
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -206,6 +230,22 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
               className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
             />
           </label>
+          <button
+            type="button"
+            title={single.shadow?.enabled ? 'Remove drop shadow' : 'Add soft drop shadow'}
+            aria-label="Toggle drop shadow"
+            aria-pressed={Boolean(single.shadow?.enabled)}
+            onClick={() =>
+              onUpdateElement(single.id, {
+                shadow: single.shadow?.enabled
+                  ? undefined
+                  : {enabled: true, color: '#0F172A', blur: 14, offsetX: 0, offsetY: 6, opacity: 0.2},
+              })
+            }
+            className={`${btnCls} ${single.shadow?.enabled ? activeCls : ''}`}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+          </button>
           <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
         </>
       )}
@@ -230,6 +270,21 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
             className={`${btnCls} ${single.flipY ? activeCls : ''}`}
           >
             <FlipVertical2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Cycle image mask (Rect / Rounded / Circle / Pill)"
+            aria-label="Cycle image mask"
+            aria-pressed={Boolean(single.maskShape && single.maskShape !== 'rect')}
+            onClick={() => {
+              const order: ImageMaskShape[] = ['rect', 'rounded', 'circle', 'pill'];
+              const curr: ImageMaskShape = single.maskShape ?? 'rect';
+              const next = order[(order.indexOf(curr) + 1) % order.length];
+              onUpdateElement(single.id, {maskShape: next});
+            }}
+            className={`${btnCls} ${single.maskShape && single.maskShape !== 'rect' ? activeCls : ''}`}
+          >
+            <Circle className="h-3.5 w-3.5" />
           </button>
           <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
         </>

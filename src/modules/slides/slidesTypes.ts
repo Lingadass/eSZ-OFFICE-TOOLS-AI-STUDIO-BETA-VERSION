@@ -22,9 +22,66 @@ export type ShapeKind =
   | 'rounded-rect'
   | 'ellipse'
   | 'triangle'
-  | 'arrow-right'
   | 'diamond'
-  | 'line';
+  | 'pentagon'
+  | 'hexagon'
+  | 'star'
+  | 'plus'
+  | 'callout'
+  | 'arrow-right'
+  | 'arrow-left'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'double-arrow'
+  | 'line'
+  | 'curved-line';
+
+export type StrokeDashStyle = 'solid' | 'dashed' | 'dotted';
+
+export type TextTransformKind = 'none' | 'uppercase' | 'lowercase' | 'capitalize';
+
+export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
+
+export type ImageMaskShape = 'rect' | 'rounded' | 'circle' | 'pill';
+
+export type ImageObjectFit = 'fill' | 'cover' | 'contain';
+
+export interface LinearGradientSpec {
+  type: 'linear';
+  from: string;
+  to: string;
+  angle: number; // degrees, 0 = left-to-right, 90 = top-to-bottom, 135 = diagonal
+}
+
+export interface ElementShadow {
+  enabled: boolean;
+  color: string;
+  blur: number;
+  offsetX: number;
+  offsetY: number;
+  opacity?: number;
+}
+
+export interface ImageCropRect {
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  width: number; // normalized 0.1..1
+  height: number; // normalized 0.1..1
+}
+
+export interface ImageFilters {
+  brightness?: number; // -0.6..0.6 (0 = normal)
+  contrast?: number; // -60..60 (0 = normal)
+  grayscale?: number; // 0..1 (0 = off, 1 = full grayscale)
+  blur?: number; // 0..16 px
+}
+
+export interface SlideBackgroundImage {
+  assetId?: string;
+  src?: string;
+  fit?: 'cover' | 'contain';
+  opacity?: number; // 0.05..1
+}
 
 export type SlideChartKind = 'bar' | 'line' | 'pie';
 
@@ -55,6 +112,7 @@ export interface SlideElementBase {
   altText?: string;
   link?: SlideElementLink;
   lockAspectRatio?: boolean;
+  shadow?: ElementShadow;
 }
 
 export interface TextElement extends SlideElementBase {
@@ -65,9 +123,16 @@ export interface TextElement extends SlideElementBase {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
   align?: 'left' | 'center' | 'right';
+  verticalAlign?: TextVerticalAlign;
+  letterSpacing?: number;
+  textTransform?: TextTransformKind;
   color: string;
   fill?: string;
+  borderColor?: string;
+  borderWidth?: number;
+  cornerRadius?: number;
   padding?: number;
   lineHeight?: number;
   listStyle?: 'none' | 'bullet' | 'numbered';
@@ -81,11 +146,15 @@ export interface ShapeElement extends SlideElementBase {
   type: 'shape';
   shapeKind: ShapeKind;
   fill: string;
+  gradientFill?: LinearGradientSpec;
   stroke: string;
   strokeWidth: number;
+  dashStyle?: StrokeDashStyle;
   cornerRadius?: number;
   label?: string;
   labelColor?: string;
+  labelFontSize?: number;
+  labelBold?: boolean;
 }
 
 export interface ImageElement extends SlideElementBase {
@@ -94,6 +163,12 @@ export interface ImageElement extends SlideElementBase {
   assetId?: string;
   alt: string;
   cornerRadius?: number;
+  objectFit?: ImageObjectFit;
+  crop?: ImageCropRect;
+  maskShape?: ImageMaskShape;
+  filters?: ImageFilters;
+  borderColor?: string;
+  borderWidth?: number;
 }
 
 export interface TableElement extends SlideElementBase {
@@ -145,6 +220,8 @@ export interface SlideItem {
   id: string;
   layout: SlideLayoutKind;
   background: string;
+  backgroundGradient?: LinearGradientSpec;
+  backgroundImage?: SlideBackgroundImage;
   transition: SlideTransitionKind;
   notes: string;
   elements: SlideElement[];
@@ -205,21 +282,36 @@ export interface PersistedSlidesMeta {
 export interface SlidesFormatStyle {
   sourceType: SlideElement['type'];
   opacity?: number;
+  shadow?: ElementShadow;
   // Text style properties
   fontFamily?: string;
   fontSize?: number;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strikethrough?: boolean;
   align?: 'left' | 'center' | 'right';
+  verticalAlign?: TextVerticalAlign;
+  letterSpacing?: number;
+  textTransform?: TextTransformKind;
   color?: string;
   fill?: string;
+  borderColor?: string;
+  borderWidth?: number;
   lineHeight?: number;
   // Shape style properties
+  gradientFill?: LinearGradientSpec;
   stroke?: string;
   strokeWidth?: number;
+  dashStyle?: StrokeDashStyle;
   cornerRadius?: number;
   labelColor?: string;
+  labelFontSize?: number;
+  labelBold?: boolean;
+  // Image style properties
+  maskShape?: ImageMaskShape;
+  objectFit?: ImageObjectFit;
+  filters?: ImageFilters;
 }
 
 export type SlideRibbonTab = 'home' | 'insert' | 'design' | 'transitions' | 'slideshow';

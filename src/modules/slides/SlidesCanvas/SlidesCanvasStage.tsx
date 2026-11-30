@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import Konva from 'konva';
-import {Layer, Rect, Stage, Text} from 'react-konva';
+import {Image as KonvaImage, Layer, Rect, Stage, Text} from 'react-konva';
 import {
   computeSnapGuides,
   getCombinedBounds,
@@ -19,8 +19,9 @@ import {
   type RectBox,
   type SpacingHint,
 } from '../slidesGeometry';
-import {sanitizePastedText} from '../slidesMigrate';
+import {resolveImageSrc, sanitizePastedText} from '../slidesMigrate';
 import {getSlideTheme} from '../slidesPure';
+import {computeImageCropRect, gradientAngleToPoints} from '../slidesShapes';
 import {getSlideDimensions, getSlideFontCssStack} from '../slidesTextFit';
 import type {
   SlideAspectRatio,
@@ -185,6 +186,55 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
     const dims = useMemo(() => getSlideDimensions(aspectRatio), [aspectRatio]);
     const slideW = dims.width;
     const slideH = dims.height;
+
+    // Load optional slide background image from deck.assets
+    const resolvedBgImgSrc = useMemo(
+      () =>
+        slide.backgroundImage
+          ? resolveImageSrc(
+              {src: slide.backgroundImage.src ?? '', assetId: slide.backgroundImage.assetId},
+              assets,
+            )
+          : '',
+      [slide.backgroundImage, assets],
+    );
+    const [bgImageObj, setBgImageObj] = useState<HTMLImageElement | null>(null);
+    useEffect(() => {
+      if (!resolvedBgImgSrc) {
+        setBgImageObj(null);
+        return;
+      }
+      let active = true;
+      const img = new window.Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (active) setBgImageObj(img);
+      };
+      img.onerror = () => {
+        if (active) setBgImageObj(null);
+      };
+      img.src = resolvedBgImgSrc;
+      return () => {
+        active = false;
+      };
+    }, [resolvedBgImgSrc]);
+
+    const bgRectFillProps = useMemo(() => {
+      if (slide.backgroundGradient) {
+        const pts = gradientAngleToPoints(slide.backgroundGradient.angle, slideW, slideH);
+        return {
+          fillLinearGradientStartPoint: pts.start,
+          fillLinearGradientEndPoint: pts.end,
+          fillLinearGradientColorStops: [
+            0,
+            slide.backgroundGradient.from,
+            1,
+            slide.backgroundGradient.to,
+          ],
+        };
+      }
+      return {fill: slide.background || '#FFFFFF'};
+    }, [slide.background, slide.backgroundGradient, slideH, slideW]);
 
     // Auto-fit stage scale to container bounds
     useEffect(() => {
@@ -774,8 +824,26 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
                 y={0}
                 width={slideW}
                 height={slideH}
-                fill={slide.background || '#FFFFFF'}
+                {...bgRectFillProps}
               />
+              {bgImageObj && slide.backgroundImage && (
+                <KonvaImage
+                  image={bgImageObj}
+                  x={0}
+                  y={0}
+                  width={slideW}
+                  height={slideH}
+                  crop={computeImageCropRect(
+                    bgImageObj.naturalWidth || slideW,
+                    bgImageObj.naturalHeight || slideH,
+                    slideW,
+                    slideH,
+                    slide.backgroundImage.fit === 'contain' ? 'contain' : 'cover',
+                  )}
+                  opacity={slide.backgroundImage.opacity ?? 1}
+                  listening={false}
+                />
+              )}
               {master.showAccentBar && (
                 <Rect
                   x={0}
@@ -891,6 +959,17 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
                 fontFamily: getSlideFontCssStack(editingElement.fontFamily),
                 fontWeight: editingElement.bold ? 700 : 400,
                 fontStyle: editingElement.italic ? 'italic' : 'normal',
+                textDecoration:
+                  [
+                    editingElement.underline ? 'underline' : '',
+                    editingElement.strikethrough ? 'line-through' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ') || 'none',
+                letterSpacing: editingElement.letterSpacing
+                  ? `${editingElement.letterSpacing * effectiveScale}px`
+                  : undefined,
+                textTransform: editingElement.textTransform ?? 'none',
                 textAlign: editingElement.align ?? 'left',
                 color: editingElement.color,
                 lineHeight: editingElement.lineHeight ?? 1.35,

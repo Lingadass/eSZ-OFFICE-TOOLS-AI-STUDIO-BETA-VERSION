@@ -22,6 +22,20 @@ import {
 } from './slidesTypes';
 import {createBlankDeck, createSlideUid, getSlideTheme} from './slidesPure';
 
+import type {
+  ElementShadow,
+  ImageCropRect,
+  ImageFilters,
+  ImageMaskShape,
+  ImageObjectFit,
+  LinearGradientSpec,
+  SlideBackgroundImage,
+  StrokeDashStyle,
+  TextTransformKind,
+  TextVerticalAlign,
+} from './slidesTypes';
+import {ALL_SHAPE_KINDS} from './slidesShapes';
+
 const VALID_LAYOUTS = new Set<SlideLayoutKind>([
   'title',
   'title-content',
@@ -34,15 +48,7 @@ const VALID_LAYOUTS = new Set<SlideLayoutKind>([
 
 const VALID_TRANSITIONS = new Set<SlideTransitionKind>(['none', 'fade', 'slide', 'zoom']);
 
-const VALID_SHAPES = new Set<ShapeKind>([
-  'rect',
-  'rounded-rect',
-  'ellipse',
-  'triangle',
-  'arrow-right',
-  'diamond',
-  'line',
-]);
+const VALID_SHAPES = new Set<ShapeKind>(ALL_SHAPE_KINDS);
 
 const VALID_CHARTS = new Set<SlideChartKind>(['bar', 'line', 'pie']);
 
@@ -189,6 +195,94 @@ function isSafeImageDataUrl(src: string): boolean {
   return /^data:image\/(png|jpe?g|webp|gif|bmp|svg\+xml);base64,/i.test(src.trim());
 }
 
+function sanitizeLinearGradient(raw: unknown): LinearGradientSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const from = asColor(obj.from, '');
+  const to = asColor(obj.to, '');
+  if (!from || !to) return undefined;
+  return {
+    type: 'linear',
+    from,
+    to,
+    angle: asFiniteNumber(obj.angle, 135, 0, 360),
+  };
+}
+
+function sanitizeElementShadow(raw: unknown): ElementShadow | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.enabled !== 'boolean') return undefined;
+  return {
+    enabled: obj.enabled,
+    color: asColor(obj.color, '#0F172A'),
+    blur: asFiniteNumber(obj.blur, 14, 0, 64),
+    offsetX: asFiniteNumber(obj.offsetX, 0, -48, 48),
+    offsetY: asFiniteNumber(obj.offsetY, 6, -48, 48),
+    opacity: asFiniteNumber(obj.opacity, 0.22, 0.02, 1),
+  };
+}
+
+function sanitizeImageCrop(raw: unknown): ImageCropRect | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const x = asFiniteNumber(obj.x, 0, 0, 0.9);
+  const y = asFiniteNumber(obj.y, 0, 0, 0.9);
+  const width = asFiniteNumber(obj.width, 1, 0.1, 1 - x);
+  const height = asFiniteNumber(obj.height, 1, 0.1, 1 - y);
+  return {x, y, width, height};
+}
+
+function sanitizeImageFilters(raw: unknown): ImageFilters | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const out: ImageFilters = {};
+  if (typeof obj.brightness === 'number' && Number.isFinite(obj.brightness)) {
+    out.brightness = asFiniteNumber(obj.brightness, 0, -0.6, 0.6);
+  }
+  if (typeof obj.contrast === 'number' && Number.isFinite(obj.contrast)) {
+    out.contrast = asFiniteNumber(obj.contrast, 0, -60, 60);
+  }
+  if (typeof obj.grayscale === 'number' && Number.isFinite(obj.grayscale)) {
+    out.grayscale = asFiniteNumber(obj.grayscale, 0, 0, 1);
+  }
+  if (typeof obj.blur === 'number' && Number.isFinite(obj.blur)) {
+    out.blur = asFiniteNumber(obj.blur, 0, 0, 16);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeBackgroundImage(
+  raw: unknown,
+  assets: Record<string, string>,
+): SlideBackgroundImage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawSrc = typeof obj.src === 'string' ? obj.src : '';
+  const existingAssetId = asOptionalString(obj.assetId, 120);
+  let assetId = existingAssetId;
+  let src = rawSrc;
+
+  if (rawSrc && isSafeImageDataUrl(rawSrc)) {
+    const hash = hashAssetDataUrl(rawSrc);
+    assets[hash] = rawSrc;
+    assetId = hash;
+    src = '';
+  } else if (existingAssetId && assets[existingAssetId]) {
+    src = '';
+  } else if (rawSrc && !rawSrc.startsWith('/assets/')) {
+    return undefined;
+  }
+
+  if (!assetId && !src) return undefined;
+  return {
+    ...(assetId ? {assetId} : {}),
+    ...(src ? {src} : {}),
+    fit: obj.fit === 'contain' ? 'contain' : 'cover',
+    opacity: asFiniteNumber(obj.opacity, 1, 0.05, 1),
+  };
+}
+
 function defaultElementName(type: SlideElement['type'], index: number): string {
   const labels: Record<SlideElement['type'], string> = {
     text: 'Text',
@@ -242,6 +336,7 @@ function migrateElement(
   const link = sanitizeSlideElementLink(obj.link);
   const lockAspectRatio =
     typeof obj.lockAspectRatio === 'boolean' ? obj.lockAspectRatio : undefined;
+  const shadow = sanitizeElementShadow(obj.shadow);
 
   const base = {
     id,
@@ -261,6 +356,7 @@ function migrateElement(
     ...(altText ? {altText} : {}),
     ...(link ? {link} : {}),
     ...(lockAspectRatio ? {lockAspectRatio} : {}),
+    ...(shadow ? {shadow} : {}),
   };
 
   if (rawType === 'text') {
@@ -280,6 +376,18 @@ function migrateElement(
         ? obj.listStyle
         : undefined;
 
+    const verticalAlign: TextVerticalAlign | undefined =
+      obj.verticalAlign === 'top' || obj.verticalAlign === 'middle' || obj.verticalAlign === 'bottom'
+        ? obj.verticalAlign
+        : undefined;
+    const textTransform: TextTransformKind | undefined =
+      obj.textTransform === 'none' ||
+      obj.textTransform === 'uppercase' ||
+      obj.textTransform === 'lowercase' ||
+      obj.textTransform === 'capitalize'
+        ? obj.textTransform
+        : undefined;
+
     const el: TextElement = {
       ...base,
       type: 'text',
@@ -289,9 +397,24 @@ function migrateElement(
       ...(typeof obj.bold === 'boolean' ? {bold: obj.bold} : {}),
       ...(typeof obj.italic === 'boolean' ? {italic: obj.italic} : {}),
       ...(typeof obj.underline === 'boolean' ? {underline: obj.underline} : {}),
+      ...(typeof obj.strikethrough === 'boolean' ? {strikethrough: obj.strikethrough} : {}),
       align,
+      ...(verticalAlign ? {verticalAlign} : {}),
+      ...(obj.letterSpacing !== undefined
+        ? {letterSpacing: asFiniteNumber(obj.letterSpacing, 0, -4, 24)}
+        : {}),
+      ...(textTransform ? {textTransform} : {}),
       color: asColor(obj.color, '#0F172A'),
       ...(obj.fill !== undefined ? {fill: asColor(obj.fill, 'transparent')} : {}),
+      ...(obj.borderColor !== undefined
+        ? {borderColor: asColor(obj.borderColor, 'transparent')}
+        : {}),
+      ...(obj.borderWidth !== undefined
+        ? {borderWidth: asFiniteNumber(obj.borderWidth, 0, 0, 16)}
+        : {}),
+      ...(obj.cornerRadius !== undefined
+        ? {cornerRadius: asFiniteNumber(obj.cornerRadius, 4, 0, 80)}
+        : {}),
       ...(obj.padding !== undefined ? {padding: asFiniteNumber(obj.padding, 4, 0, 80)} : {}),
       ...(obj.lineHeight !== undefined
         ? {lineHeight: asFiniteNumber(obj.lineHeight, 1.35, 0.8, 4)}
@@ -312,18 +435,29 @@ function migrateElement(
       typeof obj.shapeKind === 'string' && VALID_SHAPES.has(obj.shapeKind as ShapeKind)
         ? (obj.shapeKind as ShapeKind)
         : 'rect';
+    const dashStyle: StrokeDashStyle | undefined =
+      obj.dashStyle === 'solid' || obj.dashStyle === 'dashed' || obj.dashStyle === 'dotted'
+        ? obj.dashStyle
+        : undefined;
+    const gradientFill = sanitizeLinearGradient(obj.gradientFill);
     const el: ShapeElement = {
       ...base,
       type: 'shape',
       shapeKind,
       fill: asColor(obj.fill, '#1D4ED8'),
+      ...(gradientFill ? {gradientFill} : {}),
       stroke: asColor(obj.stroke, 'transparent'),
       strokeWidth: asFiniteNumber(obj.strokeWidth, 0, 0, 32),
+      ...(dashStyle ? {dashStyle} : {}),
       ...(obj.cornerRadius !== undefined
         ? {cornerRadius: asFiniteNumber(obj.cornerRadius, 0, 0, 200)}
         : {}),
       ...(typeof obj.label === 'string' ? {label: obj.label} : {}),
       ...(obj.labelColor !== undefined ? {labelColor: asColor(obj.labelColor, '#FFFFFF')} : {}),
+      ...(obj.labelFontSize !== undefined
+        ? {labelFontSize: asFiniteNumber(obj.labelFontSize, 15, 8, 96)}
+        : {}),
+      ...(typeof obj.labelBold === 'boolean' ? {labelBold: obj.labelBold} : {}),
     };
     return el;
   }
@@ -347,6 +481,20 @@ function migrateElement(
     }
 
     const alt = asOptionalString(obj.alt, 300) ?? altText ?? 'Slide image';
+    const objectFit: ImageObjectFit | undefined =
+      obj.objectFit === 'fill' || obj.objectFit === 'cover' || obj.objectFit === 'contain'
+        ? obj.objectFit
+        : undefined;
+    const maskShape: ImageMaskShape | undefined =
+      obj.maskShape === 'rect' ||
+      obj.maskShape === 'rounded' ||
+      obj.maskShape === 'circle' ||
+      obj.maskShape === 'pill'
+        ? obj.maskShape
+        : undefined;
+    const crop = sanitizeImageCrop(obj.crop);
+    const filters = sanitizeImageFilters(obj.filters);
+
     const el: ImageElement = {
       ...base,
       type: 'image',
@@ -356,6 +504,16 @@ function migrateElement(
       ...(altText ? {altText} : {altText: alt}),
       ...(obj.cornerRadius !== undefined
         ? {cornerRadius: asFiniteNumber(obj.cornerRadius, 0, 0, 200)}
+        : {}),
+      ...(objectFit ? {objectFit} : {}),
+      ...(crop ? {crop} : {}),
+      ...(maskShape ? {maskShape} : {}),
+      ...(filters ? {filters} : {}),
+      ...(obj.borderColor !== undefined
+        ? {borderColor: asColor(obj.borderColor, 'transparent')}
+        : {}),
+      ...(obj.borderWidth !== undefined
+        ? {borderWidth: asFiniteNumber(obj.borderWidth, 0, 0, 24)}
         : {}),
     };
     return el;
@@ -571,10 +729,15 @@ export function migrateDeck(raw: unknown, fallbackTitle = 'Untitled Presentation
       const guides = migrateGuides(sObj.guides);
       const name = asOptionalString(sObj.name, 120);
 
+      const backgroundGradient = sanitizeLinearGradient(sObj.backgroundGradient);
+      const backgroundImage = sanitizeBackgroundImage(sObj.backgroundImage, assets);
+
       slides.push({
         id: slideId,
         layout,
         background,
+        ...(backgroundGradient ? {backgroundGradient} : {}),
+        ...(backgroundImage ? {backgroundImage} : {}),
         transition,
         notes,
         elements,
@@ -616,7 +779,10 @@ export function migrateDeck(raw: unknown, fallbackTitle = 'Untitled Presentation
         }
       }
     };
-    for (const s of slides) collectAssets(s.elements);
+    for (const s of slides) {
+      if (s.backgroundImage?.assetId) usedAssetIds.add(s.backgroundImage.assetId);
+      collectAssets(s.elements);
+    }
 
     const prunedAssets: Record<string, string> = {};
     for (const id of usedAssetIds) {

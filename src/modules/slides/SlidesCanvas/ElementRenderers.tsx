@@ -1,19 +1,28 @@
 import React, {useEffect, useState} from 'react';
 import Konva from 'konva';
 import {
-  Arrow,
   Circle,
   Ellipse,
   Group,
   Image as KonvaImage,
   Line,
   Rect,
-  RegularPolygon,
   Text,
   Wedge,
 } from 'react-konva';
 import {resolveImageSrc} from '../slidesMigrate';
 import {formatListDisplayText} from '../slidesPure';
+import {
+  applyTextTransform,
+  buildImageCssFilter,
+  computeImageCropRect,
+  getCurvedConnectorKonvaPoints,
+  getEffectiveCornerRadius,
+  getShapePolygonPoints,
+  getStrokeDashArray,
+  gradientAngleToPoints,
+  isLineLikeShape,
+} from '../slidesShapes';
 import {fitTextToSlideBox, getSlideFontCssStack} from '../slidesTextFit';
 import type {
   ChartElement,
@@ -124,12 +133,26 @@ const FlipWrapper: React.FC<{
   );
 };
 
+function getKonvaShadowProps(shadow?: SlideElement['shadow']): Record<string, unknown> {
+  if (!shadow?.enabled) return {};
+  return {
+    shadowColor: shadow.color || '#0F172A',
+    shadowBlur: shadow.blur ?? 14,
+    shadowOffsetX: shadow.offsetX ?? 0,
+    shadowOffsetY: shadow.offsetY ?? 6,
+    shadowOpacity: shadow.opacity ?? 0.22,
+    shadowEnabled: true,
+  };
+}
+
 const KonvaImageElement: React.FC<{
   element: ImageElement;
   assets?: Record<string, string>;
 }> = ({element, assets}) => {
   const resolvedSrc = resolveImageSrc(element, assets);
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [filteredCanvas, setFilteredCanvas] = useState<HTMLCanvasElement | null>(null);
+  const cssFilter = buildImageCssFilter(element.filters);
 
   useEffect(() => {
     if (!resolvedSrc) {
@@ -151,27 +174,160 @@ const KonvaImageElement: React.FC<{
     };
   }, [resolvedSrc]);
 
+  // Apply non-destructive CSS-equivalent canvas filter offscreen only when filters are enabled
+  useEffect(() => {
+    if (!img || !cssFilter) {
+      setFilteredCanvas(null);
+      return;
+    }
+    const cw = Math.max(1, Math.min(1600, img.naturalWidth || img.width || 320));
+    const ch = Math.max(1, Math.min(1600, img.naturalHeight || img.height || 240));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      setFilteredCanvas(null);
+      return;
+    }
+    ctx.filter = cssFilter;
+    ctx.drawImage(img, 0, 0, cw, ch);
+    setFilteredCanvas(canvas);
+  }, [img, cssFilter]);
+
+  const w = element.width;
+  const h = element.height;
+  const radius = getEffectiveCornerRadius(element.maskShape, element.cornerRadius, w, h);
+  const shadowProps = getKonvaShadowProps(element.shadow);
+  const hasBorder =
+    element.borderColor && element.borderColor !== 'transparent' && (element.borderWidth ?? 0) > 0;
+
   if (!img) {
     return (
       <Rect
-        width={element.width}
-        height={element.height}
+        width={w}
+        height={h}
         fill="#E2E8F0"
         stroke="#94A3B8"
         strokeWidth={1}
         dash={[6, 4]}
-        cornerRadius={element.cornerRadius ?? 8}
+        cornerRadius={radius || 8}
       />
     );
   }
 
+  const drawSource = filteredCanvas ?? img;
+  const srcW =
+    drawSource instanceof HTMLCanvasElement
+      ? drawSource.width
+      : drawSource.naturalWidth || drawSource.width || w;
+  const srcH =
+    drawSource instanceof HTMLCanvasElement
+      ? drawSource.height
+      : drawSource.naturalHeight || drawSource.height || h;
+
+  const cropRect = computeImageCropRect(
+    srcW,
+    srcH,
+    w,
+    h,
+    element.objectFit ?? 'fill',
+    element.crop,
+  );
+
+  // Compute contain letterbox dimensions if objectFit === 'contain'
+  let drawX = 0;
+  let drawY = 0;
+  let drawW = w;
+  let drawH = h;
+  if (element.objectFit === 'contain' && cropRect.width > 0 && cropRect.height > 0) {
+    const scale = Math.min(w / cropRect.width, h / cropRect.height);
+    drawW = cropRect.width * scale;
+    drawH = cropRect.height * scale;
+    drawX = (w - drawW) / 2;
+    drawY = (h - drawH) / 2;
+  }
+
+  const isCircleMask = element.maskShape === 'circle';
+  const clipFunc = isCircleMask
+    ? (ctx: Konva.Context) => {
+        ctx.beginPath();
+        ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+        ctx.closePath();
+      }
+    : radius > 0
+      ? (ctx: Konva.Context) => {
+          const r = Math.min(radius, w / 2, h / 2);
+          ctx.beginPath();
+          ctx.moveTo(r, 0);
+          ctx.lineTo(w - r, 0);
+          ctx.quadraticCurveTo(w, 0, w, r);
+          ctx.lineTo(w, h - r);
+          ctx.quadraticCurveTo(w, h, w - r, h);
+          ctx.lineTo(r, h);
+          ctx.quadraticCurveTo(0, h, 0, h - r);
+          ctx.lineTo(0, r);
+          ctx.quadraticCurveTo(0, 0, r, 0);
+          ctx.closePath();
+        }
+      : undefined;
+
   return (
-    <KonvaImage
-      image={img}
-      width={element.width}
-      height={element.height}
-      cornerRadius={element.cornerRadius ?? 0}
-    />
+    <>
+      {/* Shadow silhouette behind clipped image */}
+      {element.shadow?.enabled &&
+        (isCircleMask ? (
+          <Ellipse
+            x={w / 2}
+            y={h / 2}
+            radiusX={w / 2}
+            radiusY={h / 2}
+            fill="#FFFFFF"
+            listening={false}
+            {...shadowProps}
+          />
+        ) : (
+          <Rect
+            width={w}
+            height={h}
+            cornerRadius={radius}
+            fill="#FFFFFF"
+            listening={false}
+            {...shadowProps}
+          />
+        ))}
+      <Group clipFunc={clipFunc}>
+        <KonvaImage
+          image={drawSource}
+          x={drawX}
+          y={drawY}
+          width={drawW}
+          height={drawH}
+          crop={cropRect}
+        />
+      </Group>
+      {hasBorder &&
+        (isCircleMask ? (
+          <Ellipse
+            x={w / 2}
+            y={h / 2}
+            radiusX={Math.max(2, w / 2 - (element.borderWidth ?? 0) / 2)}
+            radiusY={Math.max(2, h / 2 - (element.borderWidth ?? 0) / 2)}
+            stroke={element.borderColor}
+            strokeWidth={element.borderWidth}
+            listening={false}
+          />
+        ) : (
+          <Rect
+            width={w}
+            height={h}
+            cornerRadius={radius}
+            stroke={element.borderColor}
+            strokeWidth={element.borderWidth}
+            listening={false}
+          />
+        ))}
+    </>
   );
 };
 
@@ -180,9 +336,10 @@ const KonvaTableContents: React.FC<{element: TableElement}> = ({element}) => {
   const colCount = Math.max(1, element.rows[0]?.length ?? 1);
   const rowH = element.height / rowCount;
   const colW = element.width / colCount;
+  const shadowProps = getKonvaShadowProps(element.shadow);
 
   return (
-    <>
+    <Group {...shadowProps}>
       {element.rows.map((row, rIdx) =>
         row.map((cell, cIdx) => (
           <Group key={`${rIdx}-${cIdx}`} x={cIdx * colW} y={rIdx * rowH}>
@@ -209,7 +366,7 @@ const KonvaTableContents: React.FC<{element: TableElement}> = ({element}) => {
           </Group>
         )),
       )}
-    </>
+    </Group>
   );
 };
 
@@ -226,6 +383,7 @@ const KonvaChartContents: React.FC<{element: ChartElement}> = ({element}) => {
   const labels = element.labels.length > 0 ? element.labels : vals.map((_, i) => `Item ${i + 1}`);
   const maxVal = Math.max(1, ...vals);
   const totalVal = Math.max(1, vals.reduce((a, b) => a + Math.max(0, b), 0));
+  const shadowProps = getKonvaShadowProps(element.shadow);
 
   const linePoints: number[] = [];
   if (element.chartKind === 'line') {
@@ -247,6 +405,7 @@ const KonvaChartContents: React.FC<{element: ChartElement}> = ({element}) => {
         stroke="#E2E8F0"
         strokeWidth={1.2}
         cornerRadius={10}
+        {...shadowProps}
       />
       <Text
         x={16}
@@ -395,86 +554,129 @@ const KonvaShapeContents: React.FC<{element: ShapeElement; theme: SlideTheme}> =
 }) => {
   const strokeColor =
     element.stroke && element.stroke !== 'transparent' ? element.stroke : undefined;
+  const dash = getStrokeDashArray(element.dashStyle, element.strokeWidth);
+  const shadowProps = getKonvaShadowProps(element.shadow);
+  const lineLike = isLineLikeShape(element.shapeKind);
+
+  // Build solid or linear-gradient fill props for Konva shapes
+  const fillProps: Record<string, unknown> = element.gradientFill
+    ? (() => {
+        const pts = gradientAngleToPoints(element.gradientFill.angle, element.width, element.height);
+        return {
+          fillLinearGradientStartPoint: pts.start,
+          fillLinearGradientEndPoint: pts.end,
+          fillLinearGradientColorStops: [0, element.gradientFill.from, 1, element.gradientFill.to],
+        };
+      })()
+    : {
+        fill: element.fill && element.fill !== 'transparent' ? element.fill : undefined,
+      };
+
+  const polygonPoints = getShapePolygonPoints(element.shapeKind, element.width, element.height);
+  const labelHeight = element.shapeKind === 'callout' ? element.height * 0.76 : element.height;
 
   return (
     <>
-      {element.shapeKind === 'rect' && (
+      {(element.shapeKind === 'rect' || element.shapeKind === 'rounded-rect') && (
         <Rect
           width={element.width}
           height={element.height}
-          fill={element.fill}
+          {...fillProps}
           stroke={strokeColor}
           strokeWidth={element.strokeWidth}
+          dash={dash}
+          cornerRadius={
+            element.shapeKind === 'rounded-rect'
+              ? (element.cornerRadius ?? 12)
+              : (element.cornerRadius ?? 0)
+          }
+          {...shadowProps}
         />
       )}
-      {element.shapeKind === 'rounded-rect' && (
-        <Rect
-          width={element.width}
-          height={element.height}
-          fill={element.fill}
-          stroke={strokeColor}
-          strokeWidth={element.strokeWidth}
-          cornerRadius={element.cornerRadius ?? 12}
-        />
-      )}
+
       {element.shapeKind === 'ellipse' && (
         <Ellipse
           x={element.width / 2}
           y={element.height / 2}
           radiusX={Math.max(4, element.width / 2)}
           radiusY={Math.max(4, element.height / 2)}
-          fill={element.fill}
+          {...(element.gradientFill
+            ? (() => {
+                const pts = gradientAngleToPoints(
+                  element.gradientFill.angle,
+                  element.width,
+                  element.height,
+                );
+                return {
+                  fillLinearGradientStartPoint: {
+                    x: pts.start.x - element.width / 2,
+                    y: pts.start.y - element.height / 2,
+                  },
+                  fillLinearGradientEndPoint: {
+                    x: pts.end.x - element.width / 2,
+                    y: pts.end.y - element.height / 2,
+                  },
+                  fillLinearGradientColorStops: [
+                    0,
+                    element.gradientFill.from,
+                    1,
+                    element.gradientFill.to,
+                  ],
+                };
+              })()
+            : {fill: element.fill && element.fill !== 'transparent' ? element.fill : undefined})}
           stroke={strokeColor}
           strokeWidth={element.strokeWidth}
+          dash={dash}
+          {...shadowProps}
         />
       )}
-      {element.shapeKind === 'triangle' && (
-        <RegularPolygon
-          x={element.width / 2}
-          y={element.height * 0.58}
-          sides={3}
-          radius={Math.min(element.width, element.height) * 0.52}
-          fill={element.fill}
+
+      {polygonPoints && (
+        <Line
+          points={polygonPoints}
+          closed
+          lineJoin="round"
+          {...fillProps}
           stroke={strokeColor}
           strokeWidth={element.strokeWidth}
+          dash={dash}
+          {...shadowProps}
         />
       )}
-      {element.shapeKind === 'diamond' && (
-        <RegularPolygon
-          x={element.width / 2}
-          y={element.height / 2}
-          sides={4}
-          radius={Math.min(element.width, element.height) * 0.5}
-          fill={element.fill}
-          stroke={strokeColor}
-          strokeWidth={element.strokeWidth}
-        />
-      )}
-      {element.shapeKind === 'arrow-right' && (
-        <Arrow
-          points={[8, element.height / 2, Math.max(24, element.width - 12), element.height / 2]}
-          pointerLength={Math.min(28, element.width * 0.25)}
-          pointerWidth={Math.min(34, element.height * 0.5)}
-          fill={element.fill}
-          stroke={element.fill}
-          strokeWidth={Math.max(8, Math.min(22, element.height * 0.26))}
-        />
-      )}
+
       {element.shapeKind === 'line' && (
         <Line
           points={[0, element.height / 2, element.width, element.height / 2]}
-          stroke={element.fill || theme.primary}
+          stroke={strokeColor || element.fill || theme.primary}
           strokeWidth={Math.max(3, element.strokeWidth || 3)}
+          dash={dash}
           lineCap="round"
+          hitStrokeWidth={14}
+          {...shadowProps}
         />
       )}
-      {element.label && element.shapeKind !== 'line' && (
+
+      {element.shapeKind === 'curved-line' && (
+        <Line
+          points={getCurvedConnectorKonvaPoints(element.width, element.height)}
+          bezier
+          stroke={strokeColor || element.fill || theme.primary}
+          strokeWidth={Math.max(3, element.strokeWidth || 3)}
+          dash={dash}
+          lineCap="round"
+          hitStrokeWidth={16}
+          {...shadowProps}
+        />
+      )}
+
+      {element.label && !lineLike && (
         <Text
           width={element.width}
-          height={element.height}
+          height={labelHeight}
           text={element.label}
-          fontSize={15}
-          fontStyle="bold"
+          fontSize={element.labelFontSize ?? 15}
+          fontStyle={element.labelBold === false ? 'normal' : 'bold'}
           fontFamily="Plus Jakarta Sans, sans-serif"
           fill={element.labelColor || '#FFFFFF'}
           align="center"
@@ -490,9 +692,19 @@ const KonvaTextContents: React.FC<{element: TextElement}> = ({element}) => {
   const fontStyle =
     [element.bold ? 'bold' : '', element.italic ? 'italic' : ''].filter(Boolean).join(' ') ||
     'normal';
+  const decoration =
+    [element.underline ? 'underline' : '', element.strikethrough ? 'line-through' : '']
+      .filter(Boolean)
+      .join(' ') || '';
+
+  const transformedText = applyTextTransform(
+    formatListDisplayText(element.text, element.listStyle),
+    element.textTransform,
+  );
+
   const fit = fitTextToSlideBox({
-    text: element.text,
-    listStyle: element.listStyle,
+    text: transformedText,
+    listStyle: 'none',
     width: element.width,
     height: element.height,
     fontSize: element.fontSize,
@@ -504,31 +716,40 @@ const KonvaTextContents: React.FC<{element: TextElement}> = ({element}) => {
     allowAutoShrink: element.autoShrink !== false,
   });
   const fontStack = getSlideFontCssStack(element.fontFamily);
+  const shadowProps = getKonvaShadowProps(element.shadow);
+  const hasBoxFill = Boolean(element.fill && element.fill !== 'transparent');
+  const hasBoxBorder = Boolean(
+    element.borderColor && element.borderColor !== 'transparent' && (element.borderWidth ?? 0) > 0,
+  );
 
   return (
     <>
       <Rect
         width={element.width}
         height={element.height}
-        fill={element.fill && element.fill !== 'transparent' ? element.fill : 'transparent'}
-        stroke={fit.stillOverflows ? '#D97706' : undefined}
-        strokeWidth={fit.stillOverflows ? 1.5 : 0}
+        fill={hasBoxFill ? element.fill : 'transparent'}
+        stroke={fit.stillOverflows ? '#D97706' : hasBoxBorder ? element.borderColor : undefined}
+        strokeWidth={fit.stillOverflows ? 1.5 : hasBoxBorder ? (element.borderWidth ?? 1) : 0}
         dash={fit.stillOverflows ? [6, 4] : undefined}
-        cornerRadius={4}
+        cornerRadius={element.cornerRadius ?? 4}
+        {...(hasBoxFill || hasBoxBorder ? shadowProps : {})}
       />
       <Text
         width={element.width}
         height={element.height}
-        text={formatListDisplayText(element.text, element.listStyle)}
+        text={transformedText}
         fontFamily={fontStack}
         fontSize={fit.fittedFontSize}
         fontStyle={fontStyle}
-        textDecoration={element.underline ? 'underline' : ''}
+        textDecoration={decoration}
+        letterSpacing={element.letterSpacing ?? 0}
         align={element.align ?? 'left'}
+        verticalAlign={element.verticalAlign ?? 'top'}
         fill={element.color}
         lineHeight={fit.fittedLineHeight}
         padding={element.padding ?? 4}
         wrap="word"
+        {...(!hasBoxFill && !hasBoxBorder ? shadowProps : {})}
       />
     </>
   );

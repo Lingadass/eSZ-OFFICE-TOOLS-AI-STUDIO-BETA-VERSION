@@ -16,9 +16,13 @@ export type SlidesCommandId =
   | 'slides.insert.rect'
   | 'slides.insert.circle'
   | 'slides.insert.arrow'
+  | 'slides.insert.star'
+  | 'slides.insert.callout'
+  | 'slides.insert.connector'
   | 'slides.insert.image'
   | 'slides.insert.table'
   | 'slides.insert.chart'
+  | 'slides.style.toggle-shadow'
   | 'slides.arrange.group'
   | 'slides.arrange.ungroup'
   | 'slides.arrange.align-center'
@@ -64,9 +68,13 @@ export const SLIDES_COMMAND_ACTIONS: readonly SlidesCommandAction[] = [
   {id: 'slides.insert.rect', label: 'Slides Insert: Rounded Rectangle', category: 'Insert', keywords: ['shape', 'rectangle', 'box', 'card'], requiresEdit: true},
   {id: 'slides.insert.circle', label: 'Slides Insert: Circle / Ellipse', category: 'Insert', keywords: ['shape', 'circle', 'ellipse', 'oval'], requiresEdit: true},
   {id: 'slides.insert.arrow', label: 'Slides Insert: Right Arrow', category: 'Insert', keywords: ['shape', 'arrow', 'connector'], requiresEdit: true},
+  {id: 'slides.insert.star', label: 'Slides Insert: 5-Point Star', category: 'Insert', keywords: ['shape', 'star', 'badge', 'highlight'], requiresEdit: true},
+  {id: 'slides.insert.callout', label: 'Slides Insert: Speech Callout', category: 'Insert', keywords: ['shape', 'callout', 'speech', 'bubble', 'annotation'], requiresEdit: true},
+  {id: 'slides.insert.connector', label: 'Slides Insert: Curved Connector', category: 'Insert', keywords: ['shape', 'connector', 'curve', 'line', 'flow'], requiresEdit: true},
   {id: 'slides.insert.image', label: 'Slides Insert: Image from Device', category: 'Insert', keywords: ['image', 'photo', 'picture', 'upload'], requiresEdit: true},
   {id: 'slides.insert.table', label: 'Slides Insert: Editable Table', category: 'Insert', keywords: ['table', 'grid', 'rows', 'columns'], requiresEdit: true},
   {id: 'slides.insert.chart', label: 'Slides Insert: Data Chart (Bar / Line / Pie)', category: 'Insert', keywords: ['chart', 'graph', 'bar', 'line', 'pie'], requiresEdit: true},
+  {id: 'slides.style.toggle-shadow', label: 'Slides Style: Toggle Drop Shadow on Selection', category: 'Arrange', keywords: ['shadow', 'elevation', 'depth', 'style'], requiresEdit: true},
   {id: 'slides.arrange.group', label: 'Slides Arrange: Group Selected Objects', category: 'Arrange', keywords: ['group', 'combine', 'objects'], shortcut: 'Ctrl+G', requiresEdit: true},
   {id: 'slides.arrange.ungroup', label: 'Slides Arrange: Ungroup Selected Group', category: 'Arrange', keywords: ['ungroup', 'split', 'break'], shortcut: 'Ctrl+Shift+G', requiresEdit: true},
   {id: 'slides.arrange.align-center', label: 'Slides Arrange: Align Center Horizontally', category: 'Arrange', keywords: ['align', 'center', 'horizontal'], requiresEdit: true},
