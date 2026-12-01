@@ -75,7 +75,7 @@ export interface PdfModalsHostProps {
   onRestoreSnapshot: (snap: PdfVersionSnapshotMeta) => Promise<void>;
   onRevertToOriginal: () => Promise<void>;
   onCaptureManualSnapshot: () => Promise<void>;
-  onApplyBytes: (next: Uint8Array, summary: string, nextPassword?: string) => void;
+  onApplyBytes: (next: Uint8Array, summary: string, nextPassword?: string) => void | Promise<boolean | void>;
   onCreateFileFromBytes: (
     name: string,
     moduleType: 'pdf' | 'docs' | 'sheets' | 'slides',

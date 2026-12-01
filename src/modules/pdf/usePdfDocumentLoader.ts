@@ -17,6 +17,16 @@ import {
   parseRememberedPdfZoom,
   serializeRememberedPdfZoom,
 } from './pdfViewerUtils';
+import {
+  type PdfDigitalSignatureInfo,
+  detectPdfDigitalSignature,
+} from './pdfSaveGuard';
+
+const EMPTY_DIGITAL_SIGNATURE_INFO: PdfDigitalSignatureInfo = {
+  hasSignedByteRange: false,
+  signatureCount: 0,
+  signerNames: [],
+};
 
 export interface UsePdfDocumentLoaderOptions {
   fileId: string;
@@ -80,6 +90,9 @@ export function usePdfDocumentLoader(opts: UsePdfDocumentLoaderOptions) {
   const [showPassword, setShowPassword] = useState(false);
   const [activePassword, setActivePassword] = useState<string | undefined>(undefined);
   const [passwordAttemptNonce, setPasswordAttemptNonce] = useState(0);
+  const [digitalSignatureInfo, setDigitalSignatureInfo] = useState<PdfDigitalSignatureInfo>(
+    EMPTY_DIGITAL_SIGNATURE_INFO,
+  );
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,6 +120,7 @@ export function usePdfDocumentLoader(opts: UsePdfDocumentLoaderOptions) {
     setHandTool(false);
     setPresentationMode(false);
     setActivePassword(undefined);
+    setDigitalSignatureInfo(EMPTY_DIGITAL_SIGNATURE_INFO);
 
     const loadInitial = async () => {
       try {
@@ -126,6 +140,14 @@ export function usePdfDocumentLoader(opts: UsePdfDocumentLoaderOptions) {
             useEditStore.getState().hydratePdfAnnotations(fileId, []);
           }
         }
+
+        void detectPdfDigitalSignature(validBytes)
+          .then((sigInfo) => {
+            if (!cancelled) {
+              setDigitalSignatureInfo(sigInfo);
+            }
+          })
+          .catch(() => undefined);
 
         setPdfBytes(validBytes);
       } catch (err) {
@@ -381,6 +403,7 @@ export function usePdfDocumentLoader(opts: UsePdfDocumentLoaderOptions) {
     setShowPassword,
     activePassword,
     setActivePassword,
+    digitalSignatureInfo,
     passwordInputRef,
     submitPassword,
     searchOpen,

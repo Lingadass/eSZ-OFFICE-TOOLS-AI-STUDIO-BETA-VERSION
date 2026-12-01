@@ -7,8 +7,10 @@ interface UseSlidesKeyboardOptions {
   enabled: boolean;
   isPresenting: boolean;
   hasOpenDialog: boolean;
+  isEditingText?: boolean;
   onSave: () => void;
   onStartPresent: () => void;
+  onOpenFindReplace?: () => void;
   onStartInlineTextEdit?: (elementId: string) => void;
   onStartRenameElement?: (elementId: string) => void;
   onPasteImageFile?: (file: File) => void;
@@ -27,8 +29,10 @@ export function useSlidesKeyboard({
   enabled,
   isPresenting,
   hasOpenDialog,
+  isEditingText = false,
   onSave,
   onStartPresent,
+  onOpenFindReplace,
   onStartInlineTextEdit,
   onStartRenameElement,
   onPasteImageFile,
@@ -38,23 +42,30 @@ export function useSlidesKeyboard({
     if (!enabled || isPresenting || hasOpenDialog) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableDomTarget(e.target)) return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      // Find & Replace (Ctrl+F / Ctrl+H) works both on canvas and inside rich text editor
+      if (mod && (key === 'f' || key === 'h') && onOpenFindReplace) {
+        e.preventDefault();
+        onOpenFindReplace();
+        return;
+      }
+
+      // Save (Ctrl+S) works both on canvas and inside rich text editor
+      if (mod && key === 's') {
+        e.preventDefault();
+        onSave();
+        return;
+      }
+
+      if (isEditingText || isEditableDomTarget(e.target)) return;
 
       const store = useSlidesStore.getState();
       const doc = store.docs[fileId];
       if (!doc) return;
       const slide = doc.deck.slides.find((s) => s.id === doc.deck.activeSlideId);
       if (!slide) return;
-
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
-
-      // Save
-      if (mod && key === 's') {
-        e.preventDefault();
-        onSave();
-        return;
-      }
 
       // Present (F5)
       if (e.key === 'F5') {
@@ -251,7 +262,7 @@ export function useSlidesKeyboard({
     };
 
     const onPaste = (e: ClipboardEvent) => {
-      if (isEditableDomTarget(e.target)) return;
+      if (isEditingText || isEditableDomTarget(e.target)) return;
       const items = e.clipboardData?.items;
       if (items) {
         for (let i = 0; i < items.length; i += 1) {
@@ -283,7 +294,9 @@ export function useSlidesKeyboard({
     enabled,
     fileId,
     hasOpenDialog,
+    isEditingText,
     isPresenting,
+    onOpenFindReplace,
     onPasteImageFile,
     onSave,
     onStartInlineTextEdit,

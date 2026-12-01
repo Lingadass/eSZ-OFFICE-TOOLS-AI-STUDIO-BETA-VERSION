@@ -30,7 +30,13 @@ import type {
   ImageObjectFit,
   LinearGradientSpec,
   SlideBackgroundImage,
+  SlideListStyle,
+  SlideTextParagraph,
+  SlideTextRun,
   StrokeDashStyle,
+  TextAlignKind,
+  TextAutoFitMode,
+  TextDirection,
   TextTransformKind,
   TextVerticalAlign,
 } from './slidesTypes';
@@ -367,14 +373,27 @@ function migrateElement(
       obj.role === 'caption'
         ? obj.role
         : undefined;
-    const align =
-      obj.align === 'left' || obj.align === 'center' || obj.align === 'right'
+    const align: TextAlignKind =
+      obj.align === 'left' ||
+      obj.align === 'center' ||
+      obj.align === 'right' ||
+      obj.align === 'justify'
         ? obj.align
         : 'left';
-    const listStyle =
-      obj.listStyle === 'none' || obj.listStyle === 'bullet' || obj.listStyle === 'numbered'
-        ? obj.listStyle
+    const validListStyles = new Set<SlideListStyle>([
+      'none',
+      'bullet',
+      'numbered',
+      'alpha',
+      'roman',
+      'dash',
+      'custom',
+    ]);
+    const listStyle: SlideListStyle | undefined =
+      typeof obj.listStyle === 'string' && validListStyles.has(obj.listStyle as SlideListStyle)
+        ? (obj.listStyle as SlideListStyle)
         : undefined;
+    const customBullet = asOptionalString(obj.customBullet, 4);
 
     const verticalAlign: TextVerticalAlign | undefined =
       obj.verticalAlign === 'top' || obj.verticalAlign === 'middle' || obj.verticalAlign === 'bottom'
@@ -387,17 +406,138 @@ function migrateElement(
       obj.textTransform === 'capitalize'
         ? obj.textTransform
         : undefined;
+    const columns: 1 | 2 | 3 | undefined =
+      obj.columns === 2 ? 2 : obj.columns === 3 ? 3 : obj.columns === 1 ? 1 : undefined;
+    const autoFitMode: TextAutoFitMode | undefined =
+      obj.autoFitMode === 'none' ||
+      obj.autoFitMode === 'shrink' ||
+      obj.autoFitMode === 'resize-shape'
+        ? obj.autoFitMode
+        : undefined;
+    const dir: TextDirection | undefined =
+      obj.dir === 'rtl' || obj.dir === 'ltr' ? obj.dir : undefined;
+    const highlight =
+      obj.highlight !== undefined && obj.highlight !== 'transparent'
+        ? asColor(obj.highlight, '') || undefined
+        : undefined;
+
+    // Sanitize Schema v3 paragraphs if present, or derive cleanly from legacy v1/v2 `text`
+    const rawText = typeof obj.text === 'string' ? obj.text : '';
+    let paragraphs: SlideTextParagraph[];
+    if (Array.isArray(obj.paragraphs) && obj.paragraphs.length > 0) {
+      paragraphs = [];
+      for (const rawPara of obj.paragraphs) {
+        if (!rawPara || typeof rawPara !== 'object') continue;
+        const pObj = rawPara as Record<string, unknown>;
+        const rawRuns = Array.isArray(pObj.runs) ? pObj.runs : [];
+        const runs: SlideTextRun[] = [];
+        for (const rawRun of rawRuns) {
+          if (!rawRun || typeof rawRun !== 'object') continue;
+          const rObj = rawRun as Record<string, unknown>;
+          const runText = typeof rObj.text === 'string' ? rObj.text : '';
+          const runLink = sanitizeSlideElementLink(rObj.link);
+          const runFont = asOptionalString(rObj.fontFamily, 80);
+          const runColor = typeof rObj.color === 'string' ? asColor(rObj.color, '') || undefined : undefined;
+          const runHighlight =
+            typeof rObj.highlight === 'string' && rObj.highlight !== 'transparent'
+              ? asColor(rObj.highlight, '') || undefined
+              : undefined;
+          const run: SlideTextRun = {
+            text: runText,
+            ...(runFont ? {fontFamily: runFont} : {}),
+            ...(typeof rObj.fontSize === 'number' && Number.isFinite(rObj.fontSize)
+              ? {fontSize: asFiniteNumber(rObj.fontSize, 18, 6, 240)}
+              : {}),
+            ...(rObj.bold === true ? {bold: true} : {}),
+            ...(rObj.italic === true ? {italic: true} : {}),
+            ...(rObj.underline === true ? {underline: true} : {}),
+            ...(rObj.strike === true ? {strike: true} : {}),
+            ...(runColor ? {color: runColor} : {}),
+            ...(runHighlight ? {highlight: runHighlight} : {}),
+            ...(rObj.superscript === true ? {superscript: true} : {}),
+            ...(rObj.superscript !== true && rObj.subscript === true ? {subscript: true} : {}),
+            ...(typeof rObj.letterSpacing === 'number' &&
+            Number.isFinite(rObj.letterSpacing) &&
+            rObj.letterSpacing !== 0
+              ? {letterSpacing: asFiniteNumber(rObj.letterSpacing, 0, -4, 24)}
+              : {}),
+            ...(runLink ? {link: runLink} : {}),
+          };
+          runs.push(run);
+        }
+        if (runs.length === 0) runs.push({text: ''});
+        const pAlign: TextAlignKind | undefined =
+          pObj.align === 'left' ||
+          pObj.align === 'center' ||
+          pObj.align === 'right' ||
+          pObj.align === 'justify'
+            ? pObj.align
+            : undefined;
+        const pListStyle: SlideListStyle | undefined =
+          typeof pObj.listStyle === 'string' &&
+          pObj.listStyle !== 'none' &&
+          validListStyles.has(pObj.listStyle as SlideListStyle)
+            ? (pObj.listStyle as SlideListStyle)
+            : undefined;
+        const pCustomBullet = asOptionalString(pObj.customBullet, 4);
+        const pDir: TextDirection | undefined =
+          pObj.dir === 'rtl' || pObj.dir === 'ltr' ? pObj.dir : undefined;
+        paragraphs.push({
+          runs,
+          ...(pAlign ? {align: pAlign} : {}),
+          ...(typeof pObj.level === 'number' && Number.isFinite(pObj.level) && pObj.level > 0
+            ? {level: Math.max(0, Math.min(4, Math.round(pObj.level)))}
+            : {}),
+          ...(pListStyle ? {listStyle: pListStyle} : {}),
+          ...(pCustomBullet ? {customBullet: pCustomBullet} : {}),
+          ...(typeof pObj.spaceBefore === 'number' && pObj.spaceBefore > 0
+            ? {spaceBefore: asFiniteNumber(pObj.spaceBefore, 0, 0, 120)}
+            : {}),
+          ...(typeof pObj.spaceAfter === 'number' && pObj.spaceAfter > 0
+            ? {spaceAfter: asFiniteNumber(pObj.spaceAfter, 0, 0, 120)}
+            : {}),
+          ...(typeof pObj.lineHeight === 'number' && Number.isFinite(pObj.lineHeight)
+            ? {lineHeight: asFiniteNumber(pObj.lineHeight, 1.35, 0.8, 4)}
+            : {}),
+          ...(typeof pObj.indent === 'number' && pObj.indent > 0
+            ? {indent: asFiniteNumber(pObj.indent, 0, 0, 200)}
+            : {}),
+          ...(typeof pObj.hangingIndent === 'number' && pObj.hangingIndent > 0
+            ? {hangingIndent: asFiniteNumber(pObj.hangingIndent, 0, 0, 100)}
+            : {}),
+          ...(pDir ? {dir: pDir} : {}),
+        });
+      }
+      if (paragraphs.length === 0) {
+        paragraphs = [{runs: [{text: rawText}]}];
+      }
+    } else {
+      paragraphs = rawText
+        .replace(/\r\n?/g, '\n')
+        .split('\n')
+        .map((line) => ({
+          runs: [{text: line}],
+          ...(listStyle && listStyle !== 'none' ? {listStyle} : {}),
+          ...(customBullet ? {customBullet} : {}),
+        }));
+    }
+
+    const syncedText = paragraphs.map((p) => p.runs.map((r) => r.text).join('')).join('\n');
 
     const el: TextElement = {
       ...base,
       type: 'text',
-      text: typeof obj.text === 'string' ? obj.text : '',
+      text: syncedText,
+      paragraphs,
       fontFamily: asOptionalString(obj.fontFamily, 80) ?? 'DM Sans',
       fontSize: asFiniteNumber(obj.fontSize, 20, 6, 240),
       ...(typeof obj.bold === 'boolean' ? {bold: obj.bold} : {}),
       ...(typeof obj.italic === 'boolean' ? {italic: obj.italic} : {}),
       ...(typeof obj.underline === 'boolean' ? {underline: obj.underline} : {}),
       ...(typeof obj.strikethrough === 'boolean' ? {strikethrough: obj.strikethrough} : {}),
+      ...(highlight ? {highlight} : {}),
+      ...(obj.superscript === true ? {superscript: true} : {}),
+      ...(obj.superscript !== true && obj.subscript === true ? {subscript: true} : {}),
       align,
       ...(verticalAlign ? {verticalAlign} : {}),
       ...(obj.letterSpacing !== undefined
@@ -419,7 +559,18 @@ function migrateElement(
       ...(obj.lineHeight !== undefined
         ? {lineHeight: asFiniteNumber(obj.lineHeight, 1.35, 0.8, 4)}
         : {}),
+      ...(typeof obj.spaceBefore === 'number' && obj.spaceBefore > 0
+        ? {spaceBefore: asFiniteNumber(obj.spaceBefore, 0, 0, 120)}
+        : {}),
+      ...(typeof obj.spaceAfter === 'number' && obj.spaceAfter > 0
+        ? {spaceAfter: asFiniteNumber(obj.spaceAfter, 0, 0, 120)}
+        : {}),
       ...(listStyle ? {listStyle} : {}),
+      ...(customBullet ? {customBullet} : {}),
+      ...(columns ? {columns} : {}),
+      ...(autoFitMode ? {autoFitMode} : {}),
+      ...(dir ? {dir} : {}),
+      ...(typeof obj.spellCheck === 'boolean' ? {spellCheck: obj.spellCheck} : {}),
       ...(role ? {role} : {}),
       ...(typeof obj.autoShrink === 'boolean' ? {autoShrink: obj.autoShrink} : {}),
       ...(typeof obj.originalFontSize === 'number' && Number.isFinite(obj.originalFontSize)

@@ -40,6 +40,7 @@ export const SlidesInspector: React.FC<SlidesInspectorProps> = ({
     <aside
       aria-label="Slide and element inspector"
       data-testid="slides-inspector"
+      data-slides-format-ui="true"
       className="flex h-full w-72 shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
     >
       <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">

@@ -76,6 +76,7 @@ export const PdfFindReplaceRedactModal: React.FC<PdfFindReplaceRedactModalProps>
     open,
     busy,
     onClose,
+    jobLabel: tab === 'redact' ? 'PDF redaction' : 'PDF find & replace',
   });
 
   useEffect(() => {

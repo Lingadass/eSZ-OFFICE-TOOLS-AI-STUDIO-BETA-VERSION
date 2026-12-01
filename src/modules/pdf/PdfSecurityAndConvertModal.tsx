@@ -96,6 +96,7 @@ export const PdfSecurityAndConvertModal: React.FC<PdfSecurityAndConvertModalProp
     open,
     busy,
     onClose,
+    jobLabel: tab === 'ocr' ? 'PDF OCR' : tab === 'convert' ? 'PDF conversion' : 'PDF security operation',
   });
 
   React.useEffect(() => {

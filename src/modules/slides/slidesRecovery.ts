@@ -139,9 +139,11 @@ export async function saveSlidesAtomically(
     throw new Error('Save verification failed: presentation metadata could not be verified.');
   }
 
-  // Step 2: Generate & verify .pptx binary
+  // Step 2: Generate & verify .pptx binary (ZIP header + slide XML structure)
   const bytes = await deckToPptxBytes(deck);
-  if (bytes.byteLength < 100 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+  const {verifyPptxArchiveBytes} = await import('./slidesPptxFidelity');
+  const validZip = await verifyPptxArchiveBytes(bytes, deck.slides.length);
+  if (!validZip) {
     throw new Error('Save verification failed: generated PPTX archive is invalid.');
   }
 

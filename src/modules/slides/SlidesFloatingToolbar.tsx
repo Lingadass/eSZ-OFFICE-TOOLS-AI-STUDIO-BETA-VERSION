@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   Bold,
@@ -9,19 +10,26 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Group,
+  Highlighter,
   Italic,
+  Link2,
+  List,
   Lock,
   Minus,
   Paintbrush,
   Plus,
+  RemoveFormatting,
   Sparkles,
   Strikethrough,
+  Subscript,
+  Superscript,
   Trash2,
   Underline,
   Ungroup,
   Unlock,
 } from 'lucide-react';
 import type {AlignKind, DistributeAxis} from './slidesGeometry';
+import type {RunStylePatch} from './slidesRichText';
 import type {ImageMaskShape, SlideElement} from './slidesTypes';
 
 export interface SelectionScreenRect {
@@ -35,7 +43,12 @@ interface SlidesFloatingToolbarProps {
   rect: SelectionScreenRect | null;
   selectedElements: SlideElement[];
   formatPainterActive: boolean;
+  editingText?: boolean;
+  richFormat?: RunStylePatch | null;
   onUpdateElement: (id: string, patch: Partial<SlideElement>) => void;
+  onFormatTextRange?: (patch: RunStylePatch) => void;
+  onClearTextFormatting?: () => void;
+  onOpenTextLink?: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
   onGroup: () => void;
@@ -49,7 +62,12 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
   rect,
   selectedElements,
   formatPainterActive,
+  editingText = false,
+  richFormat = null,
   onUpdateElement,
+  onFormatTextRange,
+  onClearTextFormatting,
+  onOpenTextLink,
   onDuplicate,
   onDelete,
   onGroup,
@@ -67,47 +85,82 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
   // Clamp floating position within viewport safely
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const centerX = rect.left + rect.width / 2;
-  const clampedLeft = Math.max(180, Math.min(vw - 180, centerX));
+  const clampedLeft = Math.max(220, Math.min(vw - 220, centerX));
   const preferAbove = rect.top > 110;
   const topPx = preferAbove ? Math.max(58, rect.top - 48) : rect.top + rect.height + 12;
 
   const btnCls =
-    'inline-flex h-7 min-w-[28px] items-center justify-center rounded px-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800';
+    'inline-flex h-7 min-w-[26px] items-center justify-center rounded px-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-200 dark:hover:bg-slate-800';
   const activeCls = 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300';
+
+  const keepEditorFocus = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const applyCharStyle = (patch: RunStylePatch, fallbackPatch: Partial<SlideElement>) => {
+    if (!single) return;
+    if (editingText && onFormatTextRange) {
+      onFormatTextRange(patch);
+    } else {
+      onUpdateElement(single.id, fallbackPatch);
+    }
+  };
+
+  const textSingle = single?.type === 'text' ? single : null;
+  const activeFontSize = editingText && richFormat?.fontSize ? richFormat.fontSize : textSingle?.fontSize ?? 20;
+  const activeBold = editingText && richFormat ? Boolean(richFormat.bold) : Boolean(textSingle?.bold);
+  const activeItalic = editingText && richFormat ? Boolean(richFormat.italic) : Boolean(textSingle?.italic);
+  const activeUnderline =
+    editingText && richFormat ? Boolean(richFormat.underline) : Boolean(textSingle?.underline);
+  const activeStrike =
+    editingText && richFormat ? Boolean(richFormat.strike) : Boolean(textSingle?.strikethrough);
+  const activeColor = editingText && richFormat?.color ? richFormat.color : textSingle?.color ?? '#0F172A';
+  const activeHighlight =
+    editingText && richFormat ? richFormat.highlight : textSingle?.highlight;
+  const activeSuper =
+    editingText && richFormat ? Boolean(richFormat.superscript) : Boolean(textSingle?.superscript);
+  const activeSub =
+    editingText && richFormat ? Boolean(richFormat.subscript) : Boolean(textSingle?.subscript);
 
   return (
     <div
       role="toolbar"
       aria-label="Selection quick formatting toolbar"
       data-testid="slides-floating-toolbar"
+      data-slides-format-ui="true"
       onMouseDown={(e) => e.stopPropagation()}
       style={{left: `${Math.round(clampedLeft)}px`, top: `${Math.round(topPx)}px`}}
-      className="fixed z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-slate-200 bg-white/95 px-1.5 py-1 shadow-xl backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95"
+      className="fixed z-30 flex max-w-[96vw] -translate-x-1/2 items-center gap-0.5 overflow-x-auto rounded-xl border border-slate-200 bg-white/95 px-1.5 py-1 shadow-xl backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95"
     >
       {/* Text contextual controls */}
-      {single?.type === 'text' && !isLocked && (
+      {textSingle && !isLocked && (
         <>
           <button
             type="button"
             title="Decrease font size"
             aria-label="Decrease font size"
-            onClick={() =>
-              onUpdateElement(single.id, {fontSize: Math.max(10, single.fontSize - 2)})
-            }
+            onMouseDown={keepEditorFocus}
+            onClick={() => {
+              const nextSize = Math.max(8, Math.round(activeFontSize - 2));
+              applyCharStyle({fontSize: nextSize}, {fontSize: nextSize});
+            }}
             className={btnCls}
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="min-w-[26px] text-center font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-            {Math.round(single.fontSize)}
+          <span className="min-w-[24px] text-center font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+            {Math.round(activeFontSize)}
           </span>
           <button
             type="button"
             title="Increase font size"
             aria-label="Increase font size"
-            onClick={() =>
-              onUpdateElement(single.id, {fontSize: Math.min(96, single.fontSize + 2)})
-            }
+            onMouseDown={keepEditorFocus}
+            onClick={() => {
+              const nextSize = Math.min(240, Math.round(activeFontSize + 2));
+              applyCharStyle({fontSize: nextSize}, {fontSize: nextSize});
+            }}
             className={btnCls}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -115,31 +168,36 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
           <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
           <button
             type="button"
-            title="Bold"
+            title="Bold (Ctrl+B)"
             aria-label="Bold"
-            aria-pressed={Boolean(single.bold)}
-            onClick={() => onUpdateElement(single.id, {bold: !single.bold})}
-            className={`${btnCls} ${single.bold ? activeCls : ''}`}
+            aria-pressed={activeBold}
+            onMouseDown={keepEditorFocus}
+            onClick={() => applyCharStyle({bold: !activeBold}, {bold: !activeBold})}
+            className={`${btnCls} ${activeBold ? activeCls : ''}`}
           >
             <Bold className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            title="Italic"
+            title="Italic (Ctrl+I)"
             aria-label="Italic"
-            aria-pressed={Boolean(single.italic)}
-            onClick={() => onUpdateElement(single.id, {italic: !single.italic})}
-            className={`${btnCls} ${single.italic ? activeCls : ''}`}
+            aria-pressed={activeItalic}
+            onMouseDown={keepEditorFocus}
+            onClick={() => applyCharStyle({italic: !activeItalic}, {italic: !activeItalic})}
+            className={`${btnCls} ${activeItalic ? activeCls : ''}`}
           >
             <Italic className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
-            title="Underline"
+            title="Underline (Ctrl+U)"
             aria-label="Underline"
-            aria-pressed={Boolean(single.underline)}
-            onClick={() => onUpdateElement(single.id, {underline: !single.underline})}
-            className={`${btnCls} ${single.underline ? activeCls : ''}`}
+            aria-pressed={activeUnderline}
+            onMouseDown={keepEditorFocus}
+            onClick={() =>
+              applyCharStyle({underline: !activeUnderline}, {underline: !activeUnderline})
+            }
+            className={`${btnCls} ${activeUnderline ? activeCls : ''}`}
           >
             <Underline className="h-3.5 w-3.5" />
           </button>
@@ -147,11 +205,46 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
             type="button"
             title="Strikethrough"
             aria-label="Strikethrough"
-            aria-pressed={Boolean(single.strikethrough)}
-            onClick={() => onUpdateElement(single.id, {strikethrough: !single.strikethrough})}
-            className={`${btnCls} ${single.strikethrough ? activeCls : ''}`}
+            aria-pressed={activeStrike}
+            onMouseDown={keepEditorFocus}
+            onClick={() =>
+              applyCharStyle({strike: !activeStrike}, {strikethrough: !activeStrike})
+            }
+            className={`${btnCls} ${activeStrike ? activeCls : ''}`}
           >
             <Strikethrough className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Superscript"
+            aria-label="Superscript"
+            aria-pressed={activeSuper}
+            onMouseDown={keepEditorFocus}
+            onClick={() =>
+              applyCharStyle(
+                {superscript: !activeSuper, subscript: false},
+                {superscript: !activeSuper, subscript: false},
+              )
+            }
+            className={`${btnCls} ${activeSuper ? activeCls : ''}`}
+          >
+            <Superscript className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Subscript"
+            aria-label="Subscript"
+            aria-pressed={activeSub}
+            onMouseDown={keepEditorFocus}
+            onClick={() =>
+              applyCharStyle(
+                {subscript: !activeSub, superscript: false},
+                {subscript: !activeSub, superscript: false},
+              )
+            }
+            className={`${btnCls} ${activeSub ? activeCls : ''}`}
+          >
+            <Subscript className="h-3.5 w-3.5" />
           </button>
           <label
             title="Text color"
@@ -160,17 +253,50 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
             <input
               type="color"
               aria-label="Quick text color"
-              value={single.color}
-              onChange={(e) => onUpdateElement(single.id, {color: e.target.value})}
+              value={activeColor}
+              onChange={(e) =>
+                applyCharStyle({color: e.target.value}, {color: e.target.value})
+              }
               className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
             />
           </label>
+          <label
+            title="Highlight color"
+            className={`inline-flex h-7 cursor-pointer items-center gap-0.5 rounded px-1 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+              activeHighlight ? activeCls : ''
+            }`}
+          >
+            <Highlighter className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+            <input
+              type="color"
+              aria-label="Quick highlight color"
+              value={activeHighlight ?? '#FEF08A'}
+              onChange={(e) =>
+                applyCharStyle({highlight: e.target.value}, {highlight: e.target.value})
+              }
+              className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+            />
+          </label>
+          {activeHighlight && (
+            <button
+              type="button"
+              title="Clear highlight"
+              aria-label="Clear highlight"
+              onMouseDown={keepEditorFocus}
+              onClick={() => applyCharStyle({highlight: undefined}, {highlight: undefined})}
+              className={`${btnCls} text-[10px]`}
+            >
+              ×
+            </button>
+          )}
+          <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
           <button
             type="button"
             title="Align left"
             aria-label="Align text left"
-            onClick={() => onUpdateElement(single.id, {align: 'left'})}
-            className={`${btnCls} ${single.align === 'left' ? activeCls : ''}`}
+            onMouseDown={keepEditorFocus}
+            onClick={() => onUpdateElement(textSingle.id, {align: 'left'})}
+            className={`${btnCls} ${textSingle.align === 'left' ? activeCls : ''}`}
           >
             <AlignLeft className="h-3.5 w-3.5" />
           </button>
@@ -178,8 +304,9 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
             type="button"
             title="Align center"
             aria-label="Align text center"
-            onClick={() => onUpdateElement(single.id, {align: 'center'})}
-            className={`${btnCls} ${single.align === 'center' ? activeCls : ''}`}
+            onMouseDown={keepEditorFocus}
+            onClick={() => onUpdateElement(textSingle.id, {align: 'center'})}
+            className={`${btnCls} ${textSingle.align === 'center' ? activeCls : ''}`}
           >
             <AlignCenter className="h-3.5 w-3.5" />
           </button>
@@ -187,11 +314,61 @@ export const SlidesFloatingToolbar: React.FC<SlidesFloatingToolbarProps> = ({
             type="button"
             title="Align right"
             aria-label="Align text right"
-            onClick={() => onUpdateElement(single.id, {align: 'right'})}
-            className={`${btnCls} ${single.align === 'right' ? activeCls : ''}`}
+            onMouseDown={keepEditorFocus}
+            onClick={() => onUpdateElement(textSingle.id, {align: 'right'})}
+            className={`${btnCls} ${textSingle.align === 'right' ? activeCls : ''}`}
           >
             <AlignRight className="h-3.5 w-3.5" />
           </button>
+          <button
+            type="button"
+            title="Justify text"
+            aria-label="Justify text"
+            onMouseDown={keepEditorFocus}
+            onClick={() => onUpdateElement(textSingle.id, {align: 'justify'})}
+            className={`${btnCls} ${textSingle.align === 'justify' ? activeCls : ''}`}
+          >
+            <AlignJustify className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Toggle bullet list"
+            aria-label="Toggle bullet list"
+            aria-pressed={textSingle.listStyle === 'bullet'}
+            onMouseDown={keepEditorFocus}
+            onClick={() =>
+              onUpdateElement(textSingle.id, {
+                listStyle: textSingle.listStyle === 'bullet' ? 'none' : 'bullet',
+              })
+            }
+            className={`${btnCls} ${textSingle.listStyle === 'bullet' ? activeCls : ''}`}
+          >
+            <List className="h-3.5 w-3.5" />
+          </button>
+          {onClearTextFormatting && (
+            <button
+              type="button"
+              title="Clear formatting"
+              aria-label="Clear formatting"
+              onMouseDown={keepEditorFocus}
+              onClick={onClearTextFormatting}
+              className={btnCls}
+            >
+              <RemoveFormatting className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenTextLink && (
+            <button
+              type="button"
+              title="Insert or edit hyperlink"
+              aria-label="Insert or edit hyperlink"
+              onMouseDown={keepEditorFocus}
+              onClick={onOpenTextLink}
+              className={btnCls}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+            </button>
+          )}
           <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700" />
         </>
       )}

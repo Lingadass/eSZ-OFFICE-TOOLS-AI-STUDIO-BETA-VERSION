@@ -79,6 +79,16 @@ const PDF_PHASES: ReportPhase[] = [
       'Touch, Stylus, A11y & Unicode: 44px mobile touch targets, two-finger pan guard, Stylus-First tablet mode, rAF pointer throttling, cancellable >500ms job progress, aria-live screen-reader announcements, :focus-visible rings, and Unicode/Tamil text support (UTF-16BE /Contents + HarfBuzz Canvas PNG appearance fallback).',
     ],
   },
+  {
+    id: 'Safe Save',
+    title: 'Atomic, Verified PDF Save & Zero-Data-Loss Protection',
+    status: 'Complete',
+    highlights: [
+      'Shared pdfSaveGuard transaction (runVerifiedSave + verifyPdfBytes + atomicPersist): verifies %PDF-/%%EOF, pdf-lib parse, page count, lazy pdf.js page-1 render (<=256px), and optional worker qpdf-wasm --check (time-boxed <=5s, auto-skipped >50 MB) before staging to temp storage, verifying byte length + SHA-256 readback, committing, and only then mutating edit state.',
+      'Zero-data-loss Failure UX: persistent error banner ("Couldn’t save — your edits are still here.") with Retry, Download recovery copy (PDF or PDF + pending-edits JSON), Save as new file, Storage/Trash links on quota errors, Unsaved changes tab indicator, per-file save mutex + worker lock, and one-click Undo save.',
+      'Password-protected PDF save modal (Save editable copy without password, Save & re-encrypt AES-256 with password-open verification, or Cancel keeping draft) plus /ByteRange digital signature detection warning that defaults to Save as copy.',
+    ],
+  },
 ];
 
 const SLIDES_PHASES: ReportPhase[] = [
@@ -90,6 +100,26 @@ const SLIDES_PHASES: ReportPhase[] = [
       'Schema v2 model & resilient migrateDeck() with deduplicated image asset registry (deck.assets + assetId), GroupElement container, hidden slides/elements, collapsible Sections, user guides, altText, and strict http:/https:/mailto: link sanitization.',
       'Command-based 120-step diff Undo/Redo store (useSlidesStore) with 800 ms coalescing, 5-second IndexedDB recovery autosave, and atomic verified PPTX saves (temp meta round-trip + ZIP PK verification).',
       'Multi-select Konva canvas with marquee selection, smart snapping + equal-spacing hints + ruler guides, Align/Distribute/Match Size, Group/Ungroup, Layers panel drag-reorder, Slide Sorter Grid, Editable Outline view, Floating Mini-Toolbar, Context Menu, Ctrl+K Command Palette actions, Mobile Bottom Sheet, Coach Marks, per-pane ErrorBoundaries, and dynamic import code-splitting for pptxgenjs/jszip/pdf-lib.',
+    ],
+  },
+  {
+    id: 'Stage 1',
+    title: 'Slides Export Fidelity, Modular Split, Dialog A11y & Verified Save',
+    status: 'Complete',
+    highlights: [
+      'OOXML post-processor (slidesPptxFidelity.ts) injecting native gradients, shadows, arrows, rotation, columns, and RTL metadata, paired with an Export Fidelity Report dialog and standalone vector SVG export (slidesSvgExport.ts).',
+      'Decomposed SlidesModule into SlidesShell, SlidesTopBanners, SlidesStatusBar, useSlidesFileIO, and useSlidesActions, with shared modal accessibility focus trapping and restoration (useSlidesModalA11y.ts).',
+      'Verified atomic PPTX save pipeline validating ZIP/OOXML structure before vault commit, with persistent failure recovery banner (Retry + Download Recovery Copy).',
+    ],
+  },
+  {
+    id: 'Stage 2',
+    title: 'Slides Rich Text Editing, Schema v3 & Deck Find & Replace',
+    status: 'Complete',
+    highlights: [
+      'Multi-run rich text schema (v3) with automatic v1/v2 migration, per-run font/size/bold/italic/underline/strikethrough/color/highlight/super/subscript/links, justified alignment, 6 list styles with 5 nesting levels, paragraph spacing, 1–3 columns, RTL direction, and PPTX/PDF/SVG round-trip.',
+      'Imperative DOM in-place rich text editor (zero innerHTML, IME-safe, plain-text paste default + sanitized Ctrl+Shift+V HTML paste) synced with Ribbon, Floating Mini-Toolbar, and Inspector formatting controls.',
+      'Presenter-only interactive hyperlinks (strict http:/https:/mailto: allowlist & internal slide jumps) and lazy-loaded Find & Replace dialog (Ctrl+F / Ctrl+H) with formatting-preserving Replace & Replace All.',
     ],
   },
 ];
@@ -104,8 +134,8 @@ const SUITE_MODULES = [
     details: 'Multi-sheet grid with 40+ Excel formula functions, sorting/filtering, CSV/XLSX import & export via SheetJS, and cell formatting.',
   },
   {
-    name: 'Slides (.pptx) — Phase S0 Foundations',
-    details: 'Multi-select Konva studio with smart snapping, grouping, Layers panel, Slide Sorter & Outline views, collapsible sections, diff Undo/Redo, atomic recovery, and lazy-loaded PPTX/PDF export.',
+    name: 'Slides (.pptx) — Stages 1 & 2 Complete',
+    details: 'Multi-select Konva studio with multi-run rich text editing, Find & Replace, PPTX/PDF/SVG fidelity export, verified atomic saves, Layers panel, Slide Sorter & Outline views, and Presenter mode.',
   },
   {
     name: 'Offline Vault & PWA',
@@ -219,7 +249,7 @@ export const ImplementationReportView: React.FC = () => (
       <div className="flex items-center gap-2">
         <Sparkles className="h-4.5 w-4.5 text-orange-600 dark:text-orange-400" />
         <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-          Slides Editing Roadmap (Phase S0)
+          Slides Editing Roadmap (Phase S0 + Stages 1–2)
         </h2>
       </div>
       <div className="space-y-3">

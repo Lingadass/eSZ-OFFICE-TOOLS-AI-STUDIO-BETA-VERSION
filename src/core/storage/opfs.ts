@@ -95,6 +95,55 @@ export async function deleteFileBlob(fileId: string): Promise<void> {
   await db.fileBlobs.delete(fileId).catch(() => undefined);
 }
 
+/**
+ * Writes a temporary staging blob (OPFS `.tmp` or IndexedDB `fileBlobs` temp record)
+ * without touching the live file record. Used by `atomicPersist` for write-verify-commit.
+ */
+export async function writeTempBlob(
+  tempKey: string,
+  blob: Blob,
+): Promise<{storageBackend: 'opfs' | 'idb'; tempKey: string}> {
+  const safeOpfsName = `${tempKey.replace(/[^a-zA-Z0-9._-]/g, '_')}.tmp`;
+  try {
+    const dir = await getVaultDirectory();
+    if (dir) {
+      const handle = await dir.getFileHandle(safeOpfsName, {create: true});
+      if (typeof handle.createWritable === 'function') {
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return {storageBackend: 'opfs', tempKey: safeOpfsName};
+      }
+    }
+    await db.fileBlobs.put({fileId: tempKey, blob, updatedAt: Date.now()});
+    return {storageBackend: 'idb', tempKey};
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      throw new StorageQuotaError();
+    }
+    try {
+      await db.fileBlobs.put({fileId: tempKey, blob, updatedAt: Date.now()});
+      return {storageBackend: 'idb', tempKey};
+    } catch (idbErr) {
+      if (isQuotaExceededError(idbErr)) {
+        throw new StorageQuotaError();
+      }
+      throw idbErr;
+    }
+  }
+}
+
+export async function readTempBlob(
+  tempKey: string,
+  storageBackend: 'opfs' | 'idb',
+): Promise<Blob | null> {
+  return readFileBlob(tempKey, storageBackend);
+}
+
+export async function deleteTempBlob(tempKey: string): Promise<void> {
+  await deleteFileBlob(tempKey);
+}
+
 export async function requestPersistentStorage(): Promise<boolean> {
   if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
     return false;

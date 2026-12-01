@@ -92,6 +92,24 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
     });
   }, []);
 
+  const navigateToSlideRef = useCallback(
+    (slideRef: string) => {
+      setBlackScreen(false);
+      const byId = visibleSlides.findIndex((s) => s.id === slideRef);
+      if (byId >= 0) {
+        setIndex(byId);
+        setAnimKey((k) => k + 1);
+        return;
+      }
+      const num = Number(slideRef);
+      if (Number.isInteger(num) && num >= 1 && num <= visibleSlides.length) {
+        setIndex(num - 1);
+        setAnimKey((k) => k + 1);
+      }
+    },
+    [visibleSlides],
+  );
+
   // Maximize slide inside presenter viewport while honoring exact 16:9 or 4:3 aspect ratio
   useEffect(() => {
     const host = stageHostRef.current;
@@ -366,6 +384,8 @@ export const SlidesPresenter: React.FC<SlidesPresenterProps> = ({
                 aspectRatio={deck.aspectRatio}
                 master={deck.master}
                 assets={deck.assets}
+                interactiveLinks
+                onNavigateSlide={navigateToSlideRef}
               />
             </div>
           )}

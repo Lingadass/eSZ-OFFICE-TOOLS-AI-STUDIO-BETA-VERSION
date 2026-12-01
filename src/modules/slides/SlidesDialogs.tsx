@@ -1,12 +1,23 @@
-import React, {useEffect, useRef, useState} from 'react';
-import {AlertTriangle, Download, FileText, Image as ImageIcon, LayoutTemplate, Wand2, X} from 'lucide-react';
-import {usePdfModalA11y} from '../pdf/usePdfModalA11y';
+import React, {useEffect, useId, useRef, useState} from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Code2,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  LayoutTemplate,
+  Wand2,
+  X,
+} from 'lucide-react';
 import {DECK_TEMPLATES, parseOutlineToSlides} from './slidesPure';
 import type {
   SlideChartKind,
   SlideDialogKind,
   SlideMasterSettings,
+  SlidesExportFidelityReport,
 } from './slidesTypes';
+import {useSlidesModalA11y} from './useSlidesModalA11y';
 
 export interface SlidesConfirmSpec {
   title: string;
@@ -19,6 +30,7 @@ export interface SlidesConfirmSpec {
 interface SlidesDialogsProps {
   openDialog: SlideDialogKind;
   confirmSpec?: SlidesConfirmSpec | null;
+  fidelityReport?: SlidesExportFidelityReport | null;
   defaultChartKind: SlideChartKind;
   deckTitle: string;
   hiddenSlideCount?: number;
@@ -35,7 +47,7 @@ interface SlidesDialogsProps {
   onCreateTable: (rows: number, cols: number) => void;
   onUpdateMaster: (patch: Partial<SlideMasterSettings>) => void;
   onExportFormat: (
-    format: 'pptx' | 'pdf' | 'png',
+    format: 'pptx' | 'pdf' | 'png' | 'svg',
     destination: 'device' | 'vault',
     opts?: {includeHiddenSlides?: boolean},
   ) => void;
@@ -57,9 +69,12 @@ const SAMPLE_OUTLINE = `# Q4 Offline Suite Launch
 - Finalize Digital Asset Links verification
 - Publish offline-first release to beta testers`;
 
+const DEFAULT_CHART_ROWS = 'Q1, 42\nQ2, 68\nQ3, 84\nQ4, 112';
+
 export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
   openDialog,
   confirmSpec = null,
+  fidelityReport = null,
   defaultChartKind,
   deckTitle,
   hiddenSlideCount = 0,
@@ -73,15 +88,15 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
   onExportFormat,
 }) => {
   const modalRef = useRef<HTMLDivElement | null>(null);
+  const titleId = useId();
   const [outlineText, setOutlineText] = useState(SAMPLE_OUTLINE);
   const [replaceAll, setReplaceAll] = useState(false);
   const [includeHiddenSlides, setIncludeHiddenSlides] = useState(false);
+  const [discardNotice, setDiscardNotice] = useState(false);
 
   const [chartKind, setChartKind] = useState<SlideChartKind>(defaultChartKind);
   const [chartTitle, setChartTitle] = useState('Quarterly Performance');
-  const [chartRowsText, setChartRowsText] = useState(
-    'Q1, 42\nQ2, 68\nQ3, 84\nQ4, 112',
-  );
+  const [chartRowsText, setChartRowsText] = useState(DEFAULT_CHART_ROWS);
 
   const [tableRows, setTableRows] = useState(4);
   const [tableCols, setTableCols] = useState(3);
@@ -92,6 +107,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
 
   useEffect(() => {
     setChartKind(defaultChartKind);
+    setDiscardNotice(false);
   }, [defaultChartKind, openDialog]);
 
   useEffect(() => {
@@ -100,11 +116,23 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
     setShowAccentDraft(master.showAccentBar);
   }, [master, openDialog]);
 
+  const hasUnsavedChanges =
+    (openDialog === 'outline' && outlineText !== SAMPLE_OUTLINE) ||
+    (openDialog === 'chart' &&
+      (chartTitle !== 'Quarterly Performance' || chartRowsText !== DEFAULT_CHART_ROWS)) ||
+    (openDialog === 'master' &&
+      (footerDraft !== master.footerText ||
+        showNumbersDraft !== master.showSlideNumbers ||
+        showAccentDraft !== master.showAccentBar));
+
   const isOpen = Boolean(openDialog || confirmSpec);
-  usePdfModalA11y({open: isOpen, onClose});
-  useEffect(() => {
-    if (isOpen) modalRef.current?.focus();
-  }, [isOpen]);
+  const {handleBackdropClick} = useSlidesModalA11y({
+    open: isOpen,
+    containerRef: modalRef,
+    hasUnsavedChanges,
+    onClose,
+    onGuardedDismissAttempt: () => setDiscardNotice(true),
+  });
 
   if (!isOpen) return null;
 
@@ -113,11 +141,9 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-label={confirmSpec.title}
+        aria-labelledby={titleId}
         className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
-        }}
+        onClick={handleBackdropClick}
       >
         <div
           ref={modalRef}
@@ -129,7 +155,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
               <AlertTriangle className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              <h2 id={titleId} className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {confirmSpec.title}
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
@@ -168,28 +194,27 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
     );
   }
 
-  if (!openDialog) return null;
+  if (!openDialog || openDialog === 'find-replace') return null;
 
   const previewSlideCount = parseOutlineToSlides(outlineText).length;
 
-  const titleMap: Record<Exclude<SlideDialogKind, null>, string> = {
+  const titleMap: Record<Exclude<SlideDialogKind, null | 'find-replace'>, string> = {
     templates: 'Presentation Templates',
     outline: 'Outline to Slides Generator',
     chart: 'Insert Data Chart',
     table: 'Insert Table',
     master: 'Slide Master Settings',
     export: `Export "${deckTitle}"`,
+    'fidelity-report': 'PPTX Export Fidelity Report',
   };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={titleMap[openDialog]}
+      aria-labelledby={titleId}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+      onClick={handleBackdropClick}
     >
       <div
         ref={modalRef}
@@ -197,7 +222,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
         className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none dark:border-slate-800 dark:bg-slate-900"
       >
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+          <h2 id={titleId} className="text-sm font-bold text-slate-900 dark:text-slate-100">
             {titleMap[openDialog]}
           </h2>
           <button
@@ -209,6 +234,31 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {discardNotice && hasUnsavedChanges && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-100"
+          >
+            <span>You have unsaved dialog changes.</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDiscardNotice(false)}
+                className="rounded border border-amber-300 px-2 py-0.5 text-[11px] font-medium hover:bg-amber-100 dark:border-amber-800 dark:hover:bg-amber-900/50"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded bg-amber-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-amber-700"
+              >
+                Discard & Close
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="overflow-y-auto p-5">
           {openDialog === 'templates' && (
@@ -448,7 +498,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
               }}
             >
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                Slide Master settings apply consistently across every slide in this presentation and carry over to PPTX and PDF exports.
+                Slide Master settings apply consistently across every slide in this presentation and carry over to PPTX, PDF, and SVG exports.
               </p>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -515,14 +565,20 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
                   {
                     fmt: 'pptx' as const,
                     title: 'PowerPoint Presentation (.pptx)',
-                    desc: 'OpenXML presentation with editable text, shapes, tables, charts, and speaker notes.',
+                    desc: 'OpenXML presentation with native gradients, image crop, flips, shadows, alt text, tables, charts, and speaker notes.',
                     icon: Download,
                   },
                   {
                     fmt: 'pdf' as const,
                     title: 'Widescreen PDF Handout (.pdf)',
-                    desc: '16:9 vector PDF ready for sharing or printing in the PDF module.',
+                    desc: 'Vector PDF preserving gradients, shadows, opacity, dashed lines, and aspect ratio.',
                     icon: FileText,
+                  },
+                  {
+                    fmt: 'svg' as const,
+                    title: 'Active Slide Vector (.svg)',
+                    desc: 'Lossless SVG preserving gradients, drop shadows, image masks, crop, and filters.',
+                    icon: Code2,
                   },
                   {
                     fmt: 'png' as const,
@@ -554,7 +610,7 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
                     >
                       Download
                     </button>
-                    {fmt !== 'png' && (
+                    {(fmt === 'pptx' || fmt === 'pdf') && (
                       <button
                         type="button"
                         onClick={() => {
@@ -569,6 +625,69 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
                   </div>
                 </div>
               ))}
+            </div>
+          )}
+
+          {openDialog === 'fidelity-report' && fidelityReport && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+                Exported <strong>{fidelityReport.exportedSlides}</strong> slide
+                {fidelityReport.exportedSlides === 1 ? '' : 's'} and{' '}
+                <strong>{fidelityReport.exportedElements}</strong> element
+                {fidelityReport.exportedElements === 1 ? '' : 's'} to{' '}
+                <span className="font-mono uppercase">{fidelityReport.format}</span>.
+              </div>
+
+              {fidelityReport.nativeFeaturesApplied.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="h-4 w-4" />
+                    Native OOXML features preserved
+                  </div>
+                  <ul className="list-disc space-y-0.5 pl-5 text-xs text-slate-600 dark:text-slate-300">
+                    {fidelityReport.nativeFeaturesApplied.map((feat) => (
+                      <li key={feat}>{feat}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {fidelityReport.approximations.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                    <AlertTriangle className="h-4 w-4" />
+                    Elements approximated ({fidelityReport.approximations.length})
+                  </div>
+                  <div className="space-y-2">
+                    {fidelityReport.approximations.map((issue, idx) => (
+                      <div
+                        key={`${issue.elementId ?? idx}-${issue.feature}`}
+                        className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs dark:border-amber-900/70 dark:bg-amber-950/40"
+                      >
+                        <div className="font-semibold text-amber-950 dark:text-amber-100">
+                          Slide {issue.slideIndex + 1} · {issue.elementLabel} — {issue.feature}
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-amber-900/90 dark:text-amber-200/90">
+                          {issue.reason}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                          Exported as: {issue.fallback}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="rounded-lg bg-orange-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-orange-700"
+                >
+                  Close Report
+                </button>
+              </div>
             </div>
           )}
         </div>

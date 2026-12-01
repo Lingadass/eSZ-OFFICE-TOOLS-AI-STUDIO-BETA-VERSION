@@ -13,6 +13,11 @@ import {
 import {resolveImageSrc} from '../slidesMigrate';
 import {formatListDisplayText} from '../slidesPure';
 import {
+  hasMixedRichRuns,
+  layoutRichTextElement,
+  paragraphsToPlainText,
+} from '../slidesRichText';
+import {
   applyTextTransform,
   buildImageCssFilter,
   computeImageCropRect,
@@ -689,22 +694,11 @@ const KonvaShapeContents: React.FC<{element: ShapeElement; theme: SlideTheme}> =
 };
 
 const KonvaTextContents: React.FC<{element: TextElement}> = ({element}) => {
-  const fontStyle =
-    [element.bold ? 'bold' : '', element.italic ? 'italic' : ''].filter(Boolean).join(' ') ||
-    'normal';
-  const decoration =
-    [element.underline ? 'underline' : '', element.strikethrough ? 'line-through' : '']
-      .filter(Boolean)
-      .join(' ') || '';
-
-  const transformedText = applyTextTransform(
-    formatListDisplayText(element.text, element.listStyle),
-    element.textTransform,
-  );
-
+  const plainText = element.paragraphs ? paragraphsToPlainText(element.paragraphs) : element.text;
   const fit = fitTextToSlideBox({
-    text: transformedText,
-    listStyle: 'none',
+    text: plainText,
+    listStyle: element.listStyle,
+    customBullet: element.customBullet,
     width: element.width,
     height: element.height,
     fontSize: element.fontSize,
@@ -714,13 +708,124 @@ const KonvaTextContents: React.FC<{element: TextElement}> = ({element}) => {
     italic: element.italic,
     fontFamily: element.fontFamily,
     allowAutoShrink: element.autoShrink !== false,
+    autoFitMode: element.autoFitMode,
+    columns: element.columns,
+    spaceBefore: element.spaceBefore,
+    spaceAfter: element.spaceAfter,
   });
-  const fontStack = getSlideFontCssStack(element.fontFamily);
+  const fontScale = element.fontSize > 0 ? fit.fittedFontSize / element.fontSize : 1;
   const shadowProps = getKonvaShadowProps(element.shadow);
   const hasBoxFill = Boolean(element.fill && element.fill !== 'transparent');
   const hasBoxBorder = Boolean(
     element.borderColor && element.borderColor !== 'transparent' && (element.borderWidth ?? 0) > 0,
   );
+
+  const needsRichRenderer =
+    hasMixedRichRuns(element) ||
+    (element.columns ?? 1) > 1 ||
+    element.align === 'justify' ||
+    element.dir === 'rtl' ||
+    Boolean(element.highlight) ||
+    Boolean(element.superscript) ||
+    Boolean(element.subscript) ||
+    Boolean(element.spaceBefore) ||
+    Boolean(element.spaceAfter) ||
+    (element.listStyle !== undefined &&
+      element.listStyle !== 'none' &&
+      element.listStyle !== 'bullet' &&
+      element.listStyle !== 'numbered');
+
+  if (needsRichRenderer) {
+    const layout = layoutRichTextElement(element, fontScale);
+    const overflows = fit.stillOverflows || layout.overflows;
+    return (
+      <>
+        <Rect
+          width={element.width}
+          height={element.height}
+          fill={hasBoxFill ? element.fill : 'transparent'}
+          stroke={overflows ? '#D97706' : hasBoxBorder ? element.borderColor : undefined}
+          strokeWidth={overflows ? 1.5 : hasBoxBorder ? (element.borderWidth ?? 1) : 0}
+          dash={overflows ? [6, 4] : undefined}
+          cornerRadius={element.cornerRadius ?? 4}
+          {...(hasBoxFill || hasBoxBorder ? shadowProps : {})}
+        />
+        <Group clipX={0} clipY={0} clipWidth={element.width} clipHeight={element.height}>
+          {layout.segments.map((seg, idx) => {
+            const segFontStyle =
+              [seg.bold ? 'bold' : '', seg.italic ? 'italic' : ''].filter(Boolean).join(' ') ||
+              'normal';
+            return (
+              <React.Fragment key={idx}>
+                {seg.highlight && (
+                  <Rect
+                    x={seg.x}
+                    y={seg.y}
+                    width={seg.width}
+                    height={seg.height}
+                    fill={seg.highlight}
+                    cornerRadius={2}
+                    listening={false}
+                  />
+                )}
+                <Text
+                  x={seg.x}
+                  y={seg.y}
+                  text={seg.text}
+                  fontFamily={seg.fontStack}
+                  fontSize={seg.fontSize}
+                  fontStyle={segFontStyle}
+                  letterSpacing={seg.letterSpacing}
+                  fill={seg.color}
+                  listening={false}
+                  {...(!hasBoxFill && !hasBoxBorder ? shadowProps : {})}
+                />
+                {(seg.underline || seg.link) && (
+                  <Line
+                    points={[
+                      seg.x,
+                      seg.y + seg.fontSize * 1.06,
+                      seg.x + seg.width,
+                      seg.y + seg.fontSize * 1.06,
+                    ]}
+                    stroke={seg.color}
+                    strokeWidth={Math.max(1, seg.fontSize * 0.06)}
+                    listening={false}
+                  />
+                )}
+                {seg.strike && (
+                  <Line
+                    points={[
+                      seg.x,
+                      seg.y + seg.fontSize * 0.54,
+                      seg.x + seg.width,
+                      seg.y + seg.fontSize * 0.54,
+                    ]}
+                    stroke={seg.color}
+                    strokeWidth={Math.max(1, seg.fontSize * 0.06)}
+                    listening={false}
+                  />
+                )}
+              </React.Fragment>
+            );
+          })}
+        </Group>
+      </>
+    );
+  }
+
+  const fontStyle =
+    [element.bold ? 'bold' : '', element.italic ? 'italic' : ''].filter(Boolean).join(' ') ||
+    'normal';
+  const decoration =
+    [element.underline ? 'underline' : '', element.strikethrough ? 'line-through' : '']
+      .filter(Boolean)
+      .join(' ') || '';
+  const transformedText = applyTextTransform(
+    formatListDisplayText(plainText, element.listStyle, element.customBullet),
+    element.textTransform,
+  );
+  const fontStack = getSlideFontCssStack(element.fontFamily);
 
   return (
     <>

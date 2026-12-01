@@ -117,6 +117,8 @@ export interface PdfTopToolbarProps {
   onAutoDetectLinks: () => void;
   onCommitContentEdits: () => void;
   isCommittingContent: boolean;
+  hasDigitalSignature?: boolean;
+  savingInProgress?: boolean;
   onToast: (msg: string, variant?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
@@ -190,6 +192,8 @@ export const PdfTopToolbar: React.FC<PdfTopToolbarProps> = ({
   onAutoDetectLinks,
   onCommitContentEdits,
   isCommittingContent,
+  hasDigitalSignature = false,
+  savingInProgress = false,
   onToast,
 }) => {
   const pageNavControl = (
@@ -797,11 +801,21 @@ export const PdfTopToolbar: React.FC<PdfTopToolbarProps> = ({
             <button
               type="button"
               data-testid="pdf-save-btn"
-              onClick={() => void onCommitSave(false, 'editable')}
-              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-l-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
+              disabled={savingInProgress}
+              title={
+                hasDigitalSignature
+                  ? 'Save as copy to preserve existing digital signatures'
+                  : 'Verify and save changes'
+              }
+              onClick={() =>
+                void (hasDigitalSignature
+                  ? onSaveEditableCopy()
+                  : onCommitSave(false, 'editable'))
+              }
+              className="inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-l-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800"
             >
               <Save className="h-3.5 w-3.5 text-blue-700 dark:text-blue-400" />
-              Save
+              {savingInProgress ? 'Saving…' : hasDigitalSignature ? 'Save Copy' : 'Save'}
             </button>
             <button
               type="button"
@@ -820,7 +834,7 @@ export const PdfTopToolbar: React.FC<PdfTopToolbarProps> = ({
                 <div
                   data-testid="pdf-save-menu"
                   style={{top: `${top}px`, right: `${right}px`}}
-                  className="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                  className="fixed z-50 w-60 rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
                 >
                   <button
                     type="button"
@@ -834,7 +848,9 @@ export const PdfTopToolbar: React.FC<PdfTopToolbarProps> = ({
                       Save (Keep Editable)
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Standard PDF annotations, editable on reopen
+                      {hasDigitalSignature
+                        ? 'Warning: overwrites file & invalidates digital signatures'
+                        : 'Standard PDF annotations, editable on reopen'}
                     </span>
                   </button>
                   <button

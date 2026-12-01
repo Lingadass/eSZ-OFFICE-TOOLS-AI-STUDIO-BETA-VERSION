@@ -19,17 +19,19 @@ import {
   type RectBox,
   type SpacingHint,
 } from '../slidesGeometry';
-import {resolveImageSrc, sanitizePastedText} from '../slidesMigrate';
+import {resolveImageSrc} from '../slidesMigrate';
 import {getSlideTheme} from '../slidesPure';
 import {computeImageCropRect, gradientAngleToPoints} from '../slidesShapes';
-import {getSlideDimensions, getSlideFontCssStack} from '../slidesTextFit';
+import {getSlideDimensions} from '../slidesTextFit';
 import type {
+  RichTextSelectionRange,
   SlideAspectRatio,
   SlideElement,
   SlideItem,
   SlideMasterSettings,
   TextElement,
 } from '../slidesTypes';
+import {SlidesRichTextEditor} from '../SlidesRichTextEditor';
 import {SlideKonvaElementNode, type ElementRenderContext} from './ElementRenderers';
 import {GuidesOverlay, type LiveMeasurementBadge} from './GuidesOverlay';
 import {SelectionOverlay} from './SelectionOverlay';
@@ -73,6 +75,8 @@ export interface SlidesCanvasProps {
   formatPainterActive?: boolean;
   editingTextId?: string | null;
   onEditingTextIdChange?: (id: string | null) => void;
+  richSelection?: RichTextSelectionRange | null;
+  onRichSelectionChange?: (range: RichTextSelectionRange | null) => void;
   onApplyFormatPainter?: (elementId: string) => void;
   onDeleteElement?: (id: string) => void;
   onDropImageFile?: (file: File) => void;
@@ -105,6 +109,8 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
       formatPainterActive = false,
       editingTextId: controlledEditingTextId,
       onEditingTextIdChange,
+      richSelection = null,
+      onRichSelectionChange,
       onApplyFormatPainter,
       onDeleteElement,
       onDropImageFile,
@@ -291,16 +297,17 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
 
     const effectiveScale = Math.max(0.25, Math.min(2.2, fitScale * (zoom / 100)));
 
-    // Report screen-space rect of active selection for Floating Mini-Toolbar positioning
+    // Report screen-space rect of active selection (including while editing rich text)
     useEffect(() => {
       if (!onSelectionScreenRectChange) return;
-      if (readOnly || effectiveSelectedIds.length === 0 || editingTextId) {
+      if (readOnly || (effectiveSelectedIds.length === 0 && !editingTextId)) {
         onSelectionScreenRectChange(null);
         return;
       }
       const frame = frameRef.current;
       if (!frame) return;
-      const selectedEls = slide.elements.filter((el) => selectedSet.has(el.id) && !el.hidden);
+      const targetIds = editingTextId ? new Set([editingTextId]) : selectedSet;
+      const selectedEls = slide.elements.filter((el) => targetIds.has(el.id) && !el.hidden);
       const box = getCombinedBounds(selectedEls);
       if (!box) {
         onSelectionScreenRectChange(null);
@@ -914,72 +921,23 @@ export const SlidesCanvas = forwardRef<SlidesCanvasHandle, SlidesCanvasProps>(
             </Layer>
           </Stage>
 
-          {/* Inline Textarea Editor Overlay */}
+          {/* Inline Rich Text Editor Overlay */}
           {editingElement && (
-            <textarea
-              autoFocus
-              aria-label="Edit slide text"
-              value={editingElement.text}
-              onChange={(e) =>
+            <SlidesRichTextEditor
+              element={editingElement}
+              effectiveScale={effectiveScale}
+              selection={richSelection}
+              onSelectionChange={(range) => onRichSelectionChange?.(range)}
+              onUpdate={(patch, coalesceKey) =>
                 commitUpdatePatches(
-                  [{id: editingElement.id, patch: {text: e.target.value}}],
-                  {coalesceKey: `text:${editingElement.id}`},
+                  [{id: editingElement.id, patch}],
+                  coalesceKey ? {coalesceKey} : undefined,
                 )
               }
-              onPaste={(e) => {
-                const raw = e.clipboardData?.getData('text/plain');
-                if (typeof raw === 'string') {
-                  e.preventDefault();
-                  const clean = sanitizePastedText(raw);
-                  const ta = e.currentTarget;
-                  const start = ta.selectionStart ?? editingElement.text.length;
-                  const end = ta.selectionEnd ?? start;
-                  const nextText =
-                    editingElement.text.slice(0, start) + clean + editingElement.text.slice(end);
-                  commitUpdatePatches(
-                    [{id: editingElement.id, patch: {text: nextText}}],
-                    {coalesceKey: `text:${editingElement.id}`},
-                  );
-                }
+              onClose={() => {
+                onRichSelectionChange?.(null);
+                setEditingTextId(null);
               }}
-              onBlur={() => setEditingTextId(null)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setEditingTextId(null);
-                }
-              }}
-              style={{
-                position: 'absolute',
-                left: editingElement.x * effectiveScale,
-                top: editingElement.y * effectiveScale,
-                width: Math.max(80, editingElement.width * effectiveScale),
-                height: Math.max(36, editingElement.height * effectiveScale),
-                fontSize: Math.max(10, editingElement.fontSize * effectiveScale),
-                fontFamily: getSlideFontCssStack(editingElement.fontFamily),
-                fontWeight: editingElement.bold ? 700 : 400,
-                fontStyle: editingElement.italic ? 'italic' : 'normal',
-                textDecoration:
-                  [
-                    editingElement.underline ? 'underline' : '',
-                    editingElement.strikethrough ? 'line-through' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ') || 'none',
-                letterSpacing: editingElement.letterSpacing
-                  ? `${editingElement.letterSpacing * effectiveScale}px`
-                  : undefined,
-                textTransform: editingElement.textTransform ?? 'none',
-                textAlign: editingElement.align ?? 'left',
-                color: editingElement.color,
-                lineHeight: editingElement.lineHeight ?? 1.35,
-                padding: `${(editingElement.padding ?? 4) * effectiveScale}px`,
-                transform: editingElement.rotation
-                  ? `rotate(${editingElement.rotation}deg)`
-                  : undefined,
-                transformOrigin: 'top left',
-              }}
-              className="z-20 resize-none rounded border-2 border-orange-500 bg-white/95 outline-none dark:bg-slate-900/95"
             />
           )}
         </div>

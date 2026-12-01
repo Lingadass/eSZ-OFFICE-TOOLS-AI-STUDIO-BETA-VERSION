@@ -19,6 +19,7 @@ import {OPTIMIZE_PRESETS, optimizePdfBytes, type PdfOptimizePresetId} from './pd
 import {pdfToTextAndMarkdown} from './pdfConverters';
 import {throwIfSignalAborted} from './pdfPhase04Shared';
 import {usePdfModalA11y} from './usePdfModalA11y';
+import {verifyPdfBytes} from './pdfSaveGuard';
 
 interface PdfBatchOperationsModalProps {
   open: boolean;
@@ -52,9 +53,27 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
     open,
     busy,
     onClose,
+    jobLabel: 'Batch PDF operation',
   });
 
   if (!open) return null;
+
+  const verifyBatchOutput = async (
+    bytes: Uint8Array,
+    outName: string,
+    allowPageCountChange: boolean,
+    signal: AbortSignal,
+  ) => {
+    const check = await verifyPdfBytes(bytes, {
+      allowPageCountChange,
+      signal,
+    });
+    if (!check.ok) {
+      throw new Error(
+        `Verification failed for "${outName}": ${check.reason ?? 'Generated PDF was invalid.'}`,
+      );
+    }
+  };
 
   const loadSelectedPdfBytes = async (rec: OfficeFileRecord): Promise<Uint8Array> => {
     const blob = await loadFileBlob(rec.id);
@@ -84,6 +103,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
         const outName = mergedName.trim().endsWith('.pdf')
           ? mergedName.trim()
           : `${mergedName.trim() || 'Merged Bundle'}.pdf`;
+        await verifyBatchOutput(merged, outName, true, signal);
         await onCreateVaultPdf(outName, merged, targetFolderId);
         setResults([
           `Created "${outName}" (${formatBytes(merged.byteLength)}) from ${selectedPdfs.length} PDFs.`,
@@ -103,6 +123,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
           totalBefore += res.originalSize;
           totalAfter += res.optimizedSize;
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (${optPreset}-opt).pdf`;
+          await verifyBatchOutput(res.bytes, outName, false, signal);
           await onCreateVaultPdf(outName, res.bytes, rec.folderId ?? targetFolderId);
           logs.push(
             `${outName}: ${formatBytes(res.originalSize)} → ${formatBytes(res.optimizedSize)} (${res.savedBytes >= 0 ? `-${res.savedPercent}%` : 'compact'})`,
@@ -142,6 +163,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
               : undefined,
           });
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (Stamped).pdf`;
+          await verifyBatchOutput(stamped, outName, false, signal);
           await onCreateVaultPdf(outName, stamped, rec.folderId ?? targetFolderId);
           logs.push(`Created "${outName}" (${formatBytes(stamped.byteLength)})`);
           await yieldToMainThread();
@@ -186,6 +208,7 @@ export const PdfBatchOperationsModal: React.FC<PdfBatchOperationsModalProps> = (
             signal,
           );
           const outName = `${rec.name.replace(/\.pdf$/i, '')} (Clean Copy).pdf`;
+          await verifyBatchOutput(scrubbed.bytes, outName, false, signal);
           await onCreateVaultPdf(outName, scrubbed.bytes, rec.folderId ?? targetFolderId);
           logs.push(`Created "${outName}" (forms flattened, metadata & attachments scrubbed)`);
           await yieldToMainThread();

@@ -33,6 +33,7 @@ import {PdfTopToolbar} from './PdfTopToolbar';
 import {PdfLeftSidebar} from './PdfLeftSidebar';
 import {
   PdfPasswordPrompt,
+  PdfPasswordSaveModal,
   PdfPresentationOverlay,
   PdfRecoveryAndWarningBanners,
   PdfSearchBar,
@@ -230,6 +231,7 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
     setShowPassword,
     activePassword,
     setActivePassword,
+    digitalSignatureInfo,
     passwordInputRef,
     submitPassword,
     searchOpen,
@@ -671,6 +673,8 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
         onAutoDetectLinks={() => void saveHistory.handleAutoDetectLinks()}
         onCommitContentEdits={() => void saveHistory.handleCommitContentEdits()}
         isCommittingContent={saveHistory.committingContentEdits}
+        hasDigitalSignature={digitalSignatureInfo.hasSignedByteRange}
+        savingInProgress={saveHistory.savingInProgress}
         onToast={pushToast}
       />
 
@@ -717,6 +721,19 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           onDiscardDraft={safetyRecovery.discardRecoveredDraft}
           isLargePdf={safetyRecovery.isLargePdf}
           onDismissLargeWarning={safetyRecovery.dismissLargeWarning}
+          saveFailure={saveHistory.saveFailure}
+          savingInProgress={saveHistory.savingInProgress}
+          onRetrySave={saveHistory.handleRetrySave}
+          onDownloadRecoveryCopy={saveHistory.handleDownloadRecoveryCopy}
+          onSaveAsNewVaultFile={saveHistory.handleSaveAsNewVaultFile}
+          onDismissSaveFailure={saveHistory.handleDismissSaveFailure}
+          passwordDraftNotice={saveHistory.passwordDraftNotice}
+          onOpenPasswordSaveOptions={() => void saveHistory.commitSaveToVault(false, 'editable')}
+          undoSaveAvailable={saveHistory.undoSaveAvailable}
+          onUndoLastSave={saveHistory.handleUndoLastSave}
+          digitalSignatureInfo={digitalSignatureInfo}
+          isEditing={isEditing}
+          onSaveAsCopy={saveHistory.handleSaveEditableCopy}
         />
       )}
 
@@ -759,9 +776,17 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
               isEditing={isEditing}
               outline={outline}
               onSelectPage={jumpToPage}
-              onApplyBytes={(next, summary) => saveHistory.handleApplyNewBytes(next, summary)}
+              onApplyBytes={(next, summary) => {
+                void saveHistory.handleApplyNewBytes(next, summary);
+              }}
               onCreateNewPdf={async (name, bytes) => {
-                await createFileFromBytes(name, 'pdf', bytes, fileRecord?.folderId ?? null, true);
+                await saveHistory.handleCreateVerifiedPdf(
+                  name,
+                  'pdf',
+                  bytes,
+                  fileRecord?.folderId ?? null,
+                  true,
+                );
               }}
               onToast={pushToast}
             />
@@ -977,13 +1002,22 @@ const PdfModule: React.FC<OfficeModuleProps> = ({
           pushToast('Saved PDF version snapshot locally', 'success');
         }}
         onApplyBytes={saveHistory.handleApplyNewBytes}
-        onCreateFileFromBytes={createFileFromBytes}
+        onCreateFileFromBytes={saveHistory.handleCreateVerifiedPdf}
         onJumpToPage={jumpToPage}
         onReadySignature={handleReadySignature}
         onEnterEdit={onEnterEdit}
         setCommentsOpen={setCommentsOpen}
         pdfForms={pdfForms}
         onToast={pushToast}
+      />
+
+      <PdfPasswordSaveModal
+        open={saveHistory.passwordSaveModal.open}
+        busy={saveHistory.passwordSaveModal.busy}
+        fileName={tab.name}
+        onSaveDecryptedCopy={saveHistory.handlePasswordSaveDecryptedCopy}
+        onSaveReencrypted={saveHistory.handlePasswordSaveReencrypted}
+        onCancel={saveHistory.handlePasswordSaveCancel}
       />
     </div>
   );

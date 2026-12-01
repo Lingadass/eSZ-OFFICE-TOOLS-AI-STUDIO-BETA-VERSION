@@ -642,6 +642,9 @@ export function extractFormatStyle(el: SlideElement): SlidesFormatStyle {
       italic: el.italic,
       underline: el.underline,
       strikethrough: el.strikethrough,
+      highlight: el.highlight,
+      superscript: el.superscript,
+      subscript: el.subscript,
       align: el.align,
       verticalAlign: el.verticalAlign,
       letterSpacing: el.letterSpacing,
@@ -652,6 +655,11 @@ export function extractFormatStyle(el: SlideElement): SlidesFormatStyle {
       borderWidth: el.borderWidth,
       cornerRadius: el.cornerRadius,
       lineHeight: el.lineHeight,
+      spaceBefore: el.spaceBefore,
+      spaceAfter: el.spaceAfter,
+      dir: el.dir,
+      columns: el.columns,
+      autoFitMode: el.autoFitMode,
     };
   }
   if (el.type === 'shape') {
@@ -706,6 +714,9 @@ export function buildFormatStylePatch(
     if (style.italic !== undefined) patch.italic = style.italic;
     if (style.underline !== undefined) patch.underline = style.underline;
     if (style.strikethrough !== undefined) patch.strikethrough = style.strikethrough;
+    if (style.highlight !== undefined) patch.highlight = style.highlight;
+    if (style.superscript !== undefined) patch.superscript = style.superscript;
+    if (style.subscript !== undefined) patch.subscript = style.subscript;
     if (style.align !== undefined) patch.align = style.align;
     if (style.verticalAlign !== undefined) patch.verticalAlign = style.verticalAlign;
     if (style.letterSpacing !== undefined) patch.letterSpacing = style.letterSpacing;
@@ -716,6 +727,11 @@ export function buildFormatStylePatch(
     if (style.borderWidth !== undefined) patch.borderWidth = style.borderWidth;
     if (style.cornerRadius !== undefined) patch.cornerRadius = style.cornerRadius;
     if (style.lineHeight !== undefined) patch.lineHeight = style.lineHeight;
+    if (style.spaceBefore !== undefined) patch.spaceBefore = style.spaceBefore;
+    if (style.spaceAfter !== undefined) patch.spaceAfter = style.spaceAfter;
+    if (style.dir !== undefined) patch.dir = style.dir;
+    if (style.columns !== undefined) patch.columns = style.columns;
+    if (style.autoFitMode !== undefined) patch.autoFitMode = style.autoFitMode;
   } else if (target.type === 'shape' && style.sourceType === 'shape') {
     if (style.fill !== undefined) patch.fill = style.fill;
     patch.gradientFill = style.gradientFill ? {...style.gradientFill} : undefined;

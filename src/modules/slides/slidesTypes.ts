@@ -2,7 +2,7 @@ export const SLIDE_WIDTH = 960;
 export const SLIDE_HEIGHT = 540;
 export const SLIDE_INCH_W = 10;
 export const SLIDE_INCH_H = 5.625;
-export const CURRENT_SLIDES_SCHEMA_VERSION = 2;
+export const CURRENT_SLIDES_SCHEMA_VERSION = 3;
 
 export type SlideAspectRatio = '16:9' | '4:3';
 
@@ -41,6 +41,21 @@ export type StrokeDashStyle = 'solid' | 'dashed' | 'dotted';
 export type TextTransformKind = 'none' | 'uppercase' | 'lowercase' | 'capitalize';
 
 export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
+
+export type TextAlignKind = 'left' | 'center' | 'right' | 'justify';
+
+export type SlideListStyle =
+  | 'none'
+  | 'bullet'
+  | 'numbered'
+  | 'alpha'
+  | 'roman'
+  | 'dash'
+  | 'custom';
+
+export type TextAutoFitMode = 'none' | 'shrink' | 'resize-shape';
+
+export type TextDirection = 'ltr' | 'rtl';
 
 export type ImageMaskShape = 'rect' | 'rounded' | 'circle' | 'pill';
 
@@ -94,6 +109,41 @@ export interface SlideElementLink {
   value: string;
 }
 
+export interface SlideTextRun {
+  text: string;
+  fontFamily?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  color?: string;
+  highlight?: string;
+  superscript?: boolean;
+  subscript?: boolean;
+  letterSpacing?: number;
+  link?: SlideElementLink;
+}
+
+export interface SlideTextParagraph {
+  runs: SlideTextRun[];
+  align?: TextAlignKind;
+  level?: number; // 0..4
+  listStyle?: SlideListStyle;
+  customBullet?: string;
+  spaceBefore?: number; // px
+  spaceAfter?: number; // px
+  lineHeight?: number;
+  indent?: number; // px
+  hangingIndent?: number; // px
+  dir?: TextDirection;
+}
+
+export interface RichTextSelectionRange {
+  start: number;
+  end: number;
+}
+
 export interface SlideElementBase {
   id: string;
   x: number;
@@ -118,13 +168,17 @@ export interface SlideElementBase {
 export interface TextElement extends SlideElementBase {
   type: 'text';
   text: string;
+  paragraphs?: SlideTextParagraph[];
   fontFamily: string;
   fontSize: number;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
-  align?: 'left' | 'center' | 'right';
+  highlight?: string;
+  superscript?: boolean;
+  subscript?: boolean;
+  align?: TextAlignKind;
   verticalAlign?: TextVerticalAlign;
   letterSpacing?: number;
   textTransform?: TextTransformKind;
@@ -135,7 +189,14 @@ export interface TextElement extends SlideElementBase {
   cornerRadius?: number;
   padding?: number;
   lineHeight?: number;
-  listStyle?: 'none' | 'bullet' | 'numbered';
+  spaceBefore?: number;
+  spaceAfter?: number;
+  listStyle?: SlideListStyle;
+  customBullet?: string;
+  columns?: 1 | 2 | 3;
+  autoFitMode?: TextAutoFitMode;
+  dir?: TextDirection;
+  spellCheck?: boolean;
   role?: 'title' | 'subtitle' | 'body' | 'caption';
   autoShrink?: boolean;
   originalFontSize?: number;
@@ -275,7 +336,7 @@ export interface DeckTemplate {
 }
 
 export interface PersistedSlidesMeta {
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   deck: PresentationDeck;
 }
 
@@ -290,7 +351,10 @@ export interface SlidesFormatStyle {
   italic?: boolean;
   underline?: boolean;
   strikethrough?: boolean;
-  align?: 'left' | 'center' | 'right';
+  highlight?: string;
+  superscript?: boolean;
+  subscript?: boolean;
+  align?: TextAlignKind;
   verticalAlign?: TextVerticalAlign;
   letterSpacing?: number;
   textTransform?: TextTransformKind;
@@ -299,6 +363,11 @@ export interface SlidesFormatStyle {
   borderColor?: string;
   borderWidth?: number;
   lineHeight?: number;
+  spaceBefore?: number;
+  spaceAfter?: number;
+  dir?: TextDirection;
+  columns?: 1 | 2 | 3;
+  autoFitMode?: TextAutoFitMode;
   // Shape style properties
   gradientFill?: LinearGradientSpec;
   stroke?: string;
@@ -323,7 +392,26 @@ export type SlideDialogKind =
   | 'chart'
   | 'table'
   | 'export'
-  | 'master';
+  | 'master'
+  | 'fidelity-report'
+  | 'find-replace';
+
+export interface SlidesExportFidelityIssue {
+  slideIndex: number;
+  elementId?: string;
+  elementLabel: string;
+  feature: string;
+  reason: string;
+  fallback: string;
+}
+
+export interface SlidesExportFidelityReport {
+  format: 'pptx' | 'pdf' | 'svg';
+  exportedSlides: number;
+  exportedElements: number;
+  nativeFeaturesApplied: string[];
+  approximations: SlidesExportFidelityIssue[];
+}
 
 export const SLIDE_FONT_FAMILIES = [
   'Plus Jakarta Sans',

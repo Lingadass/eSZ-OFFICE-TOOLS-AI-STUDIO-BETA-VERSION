@@ -216,17 +216,19 @@ export function getSlideFontCssStack(fontFamily: string | undefined): string {
 export function formatSlideTextForFit(
   text: string,
   listStyle?: TextElement['listStyle'],
+  customBullet?: string,
 ): string {
   const lines = (text || '').split('\n');
   if (!listStyle || listStyle === 'none') return text || '';
-  if (listStyle === 'bullet') {
+  if (listStyle === 'bullet' || listStyle === 'dash' || listStyle === 'custom') {
+    const glyph = listStyle === 'dash' ? '–' : listStyle === 'custom' ? (customBullet?.trim() || '▸') : '•';
     return lines
       .map((line) => {
         const trimmed = line.trim();
         if (!trimmed) return '';
-        return trimmed.startsWith('•') || trimmed.startsWith('-')
+        return trimmed.startsWith('•') || trimmed.startsWith('-') || trimmed.startsWith('–')
           ? trimmed
-          : `• ${trimmed}`;
+          : `${glyph} ${trimmed}`;
       })
       .join('\n');
   }
@@ -236,9 +238,14 @@ export function formatSlideTextForFit(
       const trimmed = line.trim();
       if (!trimmed) return '';
       const stripped = trimmed.replace(/^\d+[.)]\s*/, '');
-      const formatted = `${counter}. ${stripped}`;
+      const prefix =
+        listStyle === 'alpha'
+          ? `${String.fromCharCode(97 + ((counter - 1) % 26))}. `
+          : listStyle === 'roman'
+            ? `${counter}. `
+            : `${counter}. `;
       counter += 1;
-      return formatted;
+      return `${prefix}${stripped}`;
     })
     .join('\n');
 }
@@ -246,6 +253,7 @@ export function formatSlideTextForFit(
 export interface TextFitInput {
   text: string;
   listStyle?: TextElement['listStyle'];
+  customBullet?: string;
   width: number;
   height: number;
   fontSize: number;
@@ -254,6 +262,10 @@ export interface TextFitInput {
   bold?: boolean;
   italic?: boolean;
   fontFamily?: string;
+  columns?: 1 | 2 | 3;
+  autoFitMode?: TextElement['autoFitMode'];
+  spaceBefore?: number;
+  spaceAfter?: number;
   allowAutoShrink?: boolean;
   minFontSize?: number;
   measureText?: (sample: string, fontSpec: string) => number;
@@ -383,14 +395,19 @@ function measureLineCount(
  */
 export function fitTextToSlideBox(input: TextFitInput): TextFitResult {
   const padding = Math.max(0, input.padding ?? 4);
-  const availW = Math.max(20, input.width - padding * 2);
+  const columns = input.columns === 2 || input.columns === 3 ? input.columns : 1;
+  const colGap = columns > 1 ? 16 : 0;
+  const availW = Math.max(20, (input.width - padding * 2 - colGap * (columns - 1)) / columns);
   const availH = Math.max(12, input.height - padding * 2);
   const baseFontSize = Math.max(8, Math.round(input.fontSize || 18));
   const baseLineHeight = Math.max(1.05, input.lineHeight ?? 1.35);
-  const allowAutoShrink = input.allowAutoShrink !== false;
+  const allowAutoShrink =
+    input.autoFitMode === 'none' || input.autoFitMode === 'resize-shape'
+      ? false
+      : input.allowAutoShrink !== false;
   const minFontSize = Math.max(8, Math.min(baseFontSize, input.minFontSize ?? 9));
 
-  const formatted = formatSlideTextForFit(input.text, input.listStyle);
+  const formatted = formatSlideTextForFit(input.text, input.listStyle, input.customBullet);
   if (!formatted.trim()) {
     return {
       fittedFontSize: baseFontSize,
@@ -408,6 +425,9 @@ export function fitTextToSlideBox(input: TextFitInput): TextFitResult {
   const category = classifyFontCategory(input.fontFamily);
   const bold = Boolean(input.bold);
   const italic = Boolean(input.italic);
+  const paraCount = formatted.split('\n').length;
+  const extraParaSpace =
+    Math.max(0, paraCount - 1) * ((input.spaceBefore ?? 0) + (input.spaceAfter ?? 0));
 
   const evaluate = (size: number, lh: number) => {
     const lines = measureLineCount(
@@ -420,7 +440,8 @@ export function fitTextToSlideBox(input: TextFitInput): TextFitResult {
       category,
       input.measureText,
     );
-    const reqH = Math.ceil(lines * size * lh);
+    const totalH = Math.ceil(lines * size * lh + extraParaSpace);
+    const reqH = Math.ceil(totalH / columns);
     return {lines, reqH};
   };
 
@@ -524,6 +545,7 @@ export function analyzeSlideTextFit(slide: SlideItem): SlideTextFitSummary {
     const fit = fitTextToSlideBox({
       text: el.text,
       listStyle: el.listStyle,
+      customBullet: el.customBullet,
       width: el.width,
       height: el.height,
       fontSize: el.fontSize,
@@ -532,6 +554,10 @@ export function analyzeSlideTextFit(slide: SlideItem): SlideTextFitSummary {
       bold: el.bold,
       italic: el.italic,
       fontFamily: el.fontFamily,
+      columns: el.columns,
+      autoFitMode: el.autoFitMode,
+      spaceBefore: el.spaceBefore,
+      spaceAfter: el.spaceAfter,
       allowAutoShrink: el.autoShrink !== false,
     });
     byElementId[el.id] = fit;

@@ -1,12 +1,32 @@
 import React from 'react';
+import {Link} from 'react-router-dom';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
-import {ChevronLeft, ChevronRight, Eye, EyeOff, Lock, Search, X} from 'lucide-react';
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  CopyPlus,
+  Download,
+  Eye,
+  EyeOff,
+  FileKey2,
+  HardDrive,
+  Lock,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import type {
   PdfHeaderFooterConfig,
   PdfPageNumberConfig,
   PdfWatermarkConfig,
 } from './pdfTypes';
 import type {PdfPageBaseSize, PdfSearchMatch} from './pdfViewerUtils';
+import type {PdfDigitalSignatureInfo} from './pdfSaveGuard';
+import type {PdfSaveFailureState} from './usePdfSaveAndHistory';
 import {PDF_UI_STRINGS} from './pdfEditStrings';
 import {PdfViewerCanvas} from './PdfViewerCanvas';
 
@@ -342,6 +362,19 @@ export interface PdfRecoveryAndWarningBannersProps {
   onDiscardDraft: () => Promise<void>;
   isLargePdf: boolean;
   onDismissLargeWarning: () => void;
+  saveFailure?: PdfSaveFailureState | null;
+  savingInProgress?: boolean;
+  onRetrySave?: () => Promise<void>;
+  onDownloadRecoveryCopy?: () => void;
+  onSaveAsNewVaultFile?: () => Promise<void>;
+  onDismissSaveFailure?: () => void;
+  passwordDraftNotice?: boolean;
+  onOpenPasswordSaveOptions?: () => void;
+  undoSaveAvailable?: boolean;
+  onUndoLastSave?: () => Promise<void>;
+  digitalSignatureInfo?: PdfDigitalSignatureInfo;
+  isEditing?: boolean;
+  onSaveAsCopy?: () => Promise<void>;
 }
 
 export const PdfRecoveryAndWarningBanners: React.FC<PdfRecoveryAndWarningBannersProps> = ({
@@ -350,8 +383,178 @@ export const PdfRecoveryAndWarningBanners: React.FC<PdfRecoveryAndWarningBanners
   onDiscardDraft,
   isLargePdf,
   onDismissLargeWarning,
+  saveFailure,
+  savingInProgress = false,
+  onRetrySave,
+  onDownloadRecoveryCopy,
+  onSaveAsNewVaultFile,
+  onDismissSaveFailure,
+  passwordDraftNotice = false,
+  onOpenPasswordSaveOptions,
+  undoSaveAvailable = false,
+  onUndoLastSave,
+  digitalSignatureInfo,
+  isEditing = false,
+  onSaveAsCopy,
 }) => (
   <>
+    {saveFailure && (
+      <div
+        data-testid="pdf-save-error-banner"
+        role="alert"
+        className="flex flex-col gap-2 border-b border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-950 dark:border-rose-900/80 dark:bg-rose-950/60 dark:text-rose-100"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <div>
+              <p className="font-bold">Couldn&apos;t save — your edits are still here.</p>
+              <p className="mt-0.5 text-rose-800 dark:text-rose-200">{saveFailure.message}</p>
+              {saveFailure.isQuotaError && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] font-semibold">
+                  <span className="text-rose-900 dark:text-rose-200">
+                    Storage is full. Free space before retrying:
+                  </span>
+                  <Link
+                    to="/settings"
+                    className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-rose-700 dark:hover:text-rose-300"
+                  >
+                    <HardDrive className="h-3.5 w-3.5" />
+                    Open Storage Panel
+                  </Link>
+                  <Link
+                    to="/files"
+                    className="inline-flex items-center gap-1 underline underline-offset-2 hover:text-rose-700 dark:hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Empty Trash
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onRetrySave && (
+              <button
+                type="button"
+                data-testid="pdf-save-error-retry"
+                disabled={savingInProgress}
+                onClick={() => void onRetrySave()}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-rose-700 px-3 font-semibold text-white hover:bg-rose-800 disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {savingInProgress ? 'Retrying…' : 'Retry'}
+              </button>
+            )}
+            {onDownloadRecoveryCopy && (
+              <button
+                type="button"
+                data-testid="pdf-save-error-download"
+                onClick={onDownloadRecoveryCopy}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 font-semibold text-rose-900 hover:bg-rose-100 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-100 dark:hover:bg-rose-950"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Download recovery copy
+              </button>
+            )}
+            {onSaveAsNewVaultFile && (
+              <button
+                type="button"
+                data-testid="pdf-save-error-save-new"
+                onClick={() => void onSaveAsNewVaultFile()}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 font-semibold text-rose-900 hover:bg-rose-100 dark:border-rose-800 dark:bg-slate-900 dark:text-rose-100 dark:hover:bg-rose-950"
+              >
+                <CopyPlus className="h-3.5 w-3.5" />
+                Save as new file
+              </button>
+            )}
+            {onDismissSaveFailure && (
+              <button
+                type="button"
+                data-testid="pdf-save-error-dismiss"
+                onClick={onDismissSaveFailure}
+                className="min-h-[30px] rounded-lg px-2 font-semibold text-rose-800 hover:bg-rose-100 dark:text-rose-200 dark:hover:bg-rose-900/50"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )}
+
+    {digitalSignatureInfo?.hasSignedByteRange && (
+      <div
+        data-testid="pdf-signed-warning-banner"
+        role="region"
+        aria-label="Digital signature notice"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs text-amber-950 dark:border-amber-900/70 dark:bg-amber-950/50 dark:text-amber-100"
+      >
+        <div className="flex items-center gap-2">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>
+            <strong>Digitally signed PDF</strong>
+            {digitalSignatureInfo.signatureCount > 1
+              ? ` (${digitalSignatureInfo.signatureCount} signatures)`
+              : ''}
+            : Editing will invalidate existing digital signatures. Saving defaults to{' '}
+            <strong>Save as copy</strong> so the signed original stays intact.
+          </span>
+        </div>
+        {isEditing && onSaveAsCopy && (
+          <button
+            type="button"
+            data-testid="pdf-signed-save-copy-btn"
+            onClick={() => void onSaveAsCopy()}
+            className="min-h-[28px] rounded-lg bg-amber-700 px-3 font-semibold text-white hover:bg-amber-800"
+          >
+            Save as copy
+          </button>
+        )}
+      </div>
+    )}
+
+    {passwordDraftNotice && isEditing && (
+      <div
+        data-testid="pdf-password-draft-chip"
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 bg-indigo-50 px-4 py-1.5 text-xs text-indigo-950 dark:border-indigo-900/70 dark:bg-indigo-950/50 dark:text-indigo-200"
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <FileKey2 className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+          Edits kept in draft — password-protected file
+        </span>
+        {onOpenPasswordSaveOptions && (
+          <button
+            type="button"
+            onClick={onOpenPasswordSaveOptions}
+            className="min-h-[26px] rounded-md border border-indigo-300 bg-white px-2.5 text-[11px] font-semibold text-indigo-800 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-200"
+          >
+            Save options…
+          </button>
+        )}
+      </div>
+    )}
+
+    {undoSaveAvailable && isEditing && onUndoLastSave && (
+      <div
+        data-testid="pdf-undo-save-banner"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50/80 px-4 py-1.5 text-xs text-emerald-950 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+      >
+        <span>Verified save complete. Previous version kept locally until your next save.</span>
+        <button
+          type="button"
+          data-testid="pdf-undo-save-btn"
+          onClick={() => void onUndoLastSave()}
+          className="inline-flex min-h-[26px] items-center gap-1 rounded-md border border-emerald-300 bg-white px-2.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-slate-900 dark:text-emerald-200"
+        >
+          <Undo2 className="h-3 w-3" />
+          Undo save
+        </button>
+      </div>
+    )}
+
     {recoveredDraftSavedAt !== null && (
       <div
         data-testid="pdf-recovery-banner"
@@ -405,3 +608,101 @@ export const PdfRecoveryAndWarningBanners: React.FC<PdfRecoveryAndWarningBanners
     )}
   </>
 );
+
+export interface PdfPasswordSaveModalProps {
+  open: boolean;
+  busy: boolean;
+  fileName: string;
+  onSaveDecryptedCopy: () => Promise<void>;
+  onSaveReencrypted: () => Promise<void>;
+  onCancel: () => void;
+}
+
+export const PdfPasswordSaveModal: React.FC<PdfPasswordSaveModalProps> = ({
+  open,
+  busy,
+  fileName,
+  onSaveDecryptedCopy,
+  onSaveReencrypted,
+  onCancel,
+}) => {
+  if (!open) return null;
+  return (
+    <div
+      data-testid="pdf-password-save-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) onCancel();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pdf-pw-save-title"
+        className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+      >
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div>
+            <h2
+              id="pdf-pw-save-title"
+              className="text-base font-bold text-slate-900 dark:text-slate-100"
+            >
+              Save password-protected PDF
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <strong>{fileName}</strong> is encrypted. Choose how to save your pending edits
+              without losing work or overwriting unedited bytes:
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 space-y-2.5">
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="pdf-pw-save-copy-btn"
+            onClick={() => void onSaveDecryptedCopy()}
+            className="flex w-full flex-col rounded-xl border border-blue-600 bg-blue-700 px-3.5 py-2.5 text-left text-white hover:bg-blue-800 disabled:opacity-50"
+          >
+            <span className="text-xs font-bold">
+              {busy ? 'Working…' : 'Save editable copy without password (Recommended)'}
+            </span>
+            <span className="mt-0.5 text-[11px] text-blue-100">
+              Decrypts a new copy, applies all edits, verifies it, and leaves the encrypted original untouched.
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="pdf-pw-save-reencrypt-btn"
+            onClick={() => void onSaveReencrypted()}
+            className="flex w-full flex-col rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-left text-slate-900 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <span className="text-xs font-bold">
+              Save and re-encrypt with the same password
+            </span>
+            <span className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+              Decrypts, applies edits, re-encrypts with AES-256, verifies re-opening with your password, then saves atomically.
+            </span>
+          </button>
+        </div>
+
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="pdf-pw-save-cancel-btn"
+            onClick={onCancel}
+            className="min-h-[36px] rounded-lg border border-slate-200 px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            Cancel (keep edits in draft)
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

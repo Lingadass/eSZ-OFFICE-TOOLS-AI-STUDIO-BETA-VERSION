@@ -36,6 +36,7 @@ export type SlidesCommandId =
   | 'slides.toggle.layers'
   | 'slides.edit.undo'
   | 'slides.edit.redo'
+  | 'slides.edit.find-replace'
   | 'slides.edit.format-painter'
   | 'slides.present.start'
   | 'slides.present.current'
@@ -88,6 +89,7 @@ export const SLIDES_COMMAND_ACTIONS: readonly SlidesCommandAction[] = [
   {id: 'slides.toggle.layers', label: 'Slides: Open Layers Panel', category: 'View & Present', keywords: ['layers', 'z-order', 'objects', 'inspector'], requiresEdit: true},
   {id: 'slides.edit.undo', label: 'Slides: Undo Last Action', category: 'Slides', keywords: ['undo', 'revert'], shortcut: 'Ctrl+Z', requiresEdit: true},
   {id: 'slides.edit.redo', label: 'Slides: Redo Action', category: 'Slides', keywords: ['redo'], shortcut: 'Ctrl+Y', requiresEdit: true},
+  {id: 'slides.edit.find-replace', label: 'Slides: Find & Replace Text', category: 'Slides', keywords: ['find', 'search', 'replace', 'text'], shortcut: 'Ctrl+F', requiresEdit: true},
   {id: 'slides.edit.format-painter', label: 'Slides: Copy Style (Format Painter)', category: 'Arrange', keywords: ['format painter', 'copy style', 'brush'], requiresEdit: true},
   {id: 'slides.present.start', label: 'Slides: Present From Beginning', category: 'View & Present', keywords: ['present', 'slideshow', 'play', 'fullscreen'], shortcut: 'F5'},
   {id: 'slides.present.current', label: 'Slides: Present From Current Slide', category: 'View & Present', keywords: ['present', 'current slide', 'slideshow']},

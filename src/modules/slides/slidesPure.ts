@@ -14,6 +14,15 @@ import {
   type ImportedThemeFonts,
 } from './slidesTextFit';
 import {
+  ensureTextParagraphs,
+  formatRichListMarker,
+  layoutRichTextElement,
+  normalizeParagraphs,
+  paragraphsToPlainText,
+  resolveRunStyle,
+} from './slidesRichText';
+import {sanitizeSlideLinkUrl} from './slidesMigrate';
+import {
   CURRENT_SLIDES_SCHEMA_VERSION,
   SLIDE_HEIGHT,
   SLIDE_INCH_H,
@@ -32,8 +41,13 @@ import {
   type SlideElement,
   type SlideItem,
   type SlideLayoutKind,
+  type SlideListStyle,
+  type SlideTextParagraph,
+  type SlideTextRun,
   type SlideTheme,
   type TableElement,
+  type TextAlignKind,
+  type TextDirection,
   type TextElement,
 } from './slidesTypes';
 
@@ -144,16 +158,20 @@ export function getSlideTheme(themeId: string): SlideTheme {
 
 export function formatListDisplayText(
   text: string,
-  listStyle?: 'none' | 'bullet' | 'numbered',
+  listStyle?: SlideListStyle,
+  customBullet?: string,
 ): string {
   if (!listStyle || listStyle === 'none') return text;
+  let itemNum = 0;
   return text
     .split('\n')
-    .map((line, idx) => {
+    .map((line) => {
       const trimmed = line.trim();
       if (!trimmed) return '';
-      const stripped = trimmed.replace(/^([•\-*]|\d+\.)\s+/, '');
-      return listStyle === 'bullet' ? `•  ${stripped}` : `${idx + 1}.  ${stripped}`;
+      itemNum += 1;
+      const stripped = trimmed.replace(/^([•◦▪‣–\-*]|\d+\.|[a-z]+\.)\s+/i, '');
+      const marker = formatRichListMarker(listStyle, itemNum, 0, customBullet);
+      return marker ? `${marker}  ${stripped}` : stripped;
     })
     .join('\n');
 }
@@ -981,12 +999,14 @@ export interface DeckExportOptions {
 }
 
 /**
- * Exports a PresentationDeck to a genuine OpenXML .pptx binary using PptxGenJS (MIT).
+ * Exports a PresentationDeck to a genuine OpenXML .pptx binary using PptxGenJS (MIT),
+ * post-processed via JSZip to inject native gradients, image crops, flips, shadows,
+ * dash styles, opacity, and alt text, returning both bytes and an honest Fidelity Report.
  */
-export async function deckToPptxBytes(
+export async function deckToPptxWithReport(
   deck: PresentationDeck,
   options?: DeckExportOptions,
-): Promise<Uint8Array> {
+): Promise<{bytes: Uint8Array; report: import('./slidesTypes').SlidesExportFidelityReport}> {
   const mod = await import('pptxgenjs');
   const PptxCtor =
     (mod as unknown as {default?: typeof PptxGenJS}).default ??
@@ -1060,13 +1080,12 @@ export async function deckToPptxBytes(
         : undefined;
 
       if (el.type === 'text') {
-        const displayText = applyTextTransform(
-          formatListDisplayText(el.text, el.listStyle),
-          el.textTransform,
-        );
+        const paragraphs = ensureTextParagraphs(el);
+        const plainText = paragraphsToPlainText(paragraphs);
         const fit = fitTextToSlideBox({
-          text: displayText,
-          listStyle: 'none',
+          text: plainText,
+          listStyle: el.listStyle,
+          customBullet: el.customBullet,
           width: el.width,
           height: el.height,
           fontSize: el.fontSize,
@@ -1076,23 +1095,117 @@ export async function deckToPptxBytes(
           italic: el.italic,
           fontFamily: el.fontFamily,
           allowAutoShrink: el.autoShrink !== false,
+          autoFitMode: el.autoFitMode,
+          columns: el.columns,
+          spaceBefore: el.spaceBefore,
+          spaceAfter: el.spaceAfter,
         });
+        const fontScale = el.fontSize > 0 ? fit.fittedFontSize / el.fontSize : 1;
         const hasBoxBorder =
           el.borderColor && el.borderColor !== 'transparent' && (el.borderWidth ?? 0) > 0;
-        slide.addText(displayText, {
+
+        const resolvePptxHyperlink = (
+          link: import('./slidesTypes').SlideElementLink | undefined,
+        ): {url?: string; slide?: number} | undefined => {
+          if (!link) return undefined;
+          if (link.type === 'url') {
+            const safe = sanitizeSlideLinkUrl(link.value);
+            return safe ? {url: safe} : undefined;
+          }
+          if (link.type === 'slide') {
+            const idx = finalSlides.findIndex((s) => s.id === link.value);
+            if (idx >= 0) return {slide: idx + 1};
+            const numeric = Number(link.value);
+            if (Number.isInteger(numeric) && numeric >= 1 && numeric <= finalSlides.length) {
+              return {slide: numeric};
+            }
+          }
+          return undefined;
+        };
+
+        const textItems: PptxGenJS.TextProps[] = [];
+        paragraphs.forEach((para, pIdx) => {
+          const paraAlign = para.align ?? el.align ?? 'left';
+          const paraList = para.listStyle ?? el.listStyle ?? 'none';
+          const paraBulletChar = para.customBullet ?? el.customBullet;
+          const paraLevel = Math.max(0, Math.min(4, para.level ?? 0));
+          const paraDir = para.dir ?? el.dir;
+          const paraSpaceBefore = para.spaceBefore ?? (pIdx > 0 ? el.spaceBefore : undefined);
+          const paraSpaceAfter = para.spaceAfter ?? el.spaceAfter;
+          const isLastPara = pIdx === paragraphs.length - 1;
+
+          let bulletOpt: PptxGenJS.TextPropsOptions['bullet'];
+          if (paraList === 'bullet') {
+            bulletOpt = true;
+          } else if (paraList === 'numbered') {
+            bulletOpt = {type: 'number', numberType: 'arabicPeriod'};
+          } else if (paraList === 'alpha') {
+            bulletOpt = {type: 'number', numberType: 'alphaLcPeriod'};
+          } else if (paraList === 'roman') {
+            bulletOpt = {type: 'number', numberType: 'romanLcPeriod'};
+          } else if (paraList === 'dash') {
+            bulletOpt = {characterCode: '2013'};
+          } else if (paraList === 'custom') {
+            const cp = (paraBulletChar?.trim() || '▸').codePointAt(0) ?? 0x25b8;
+            bulletOpt = {characterCode: cp.toString(16).toUpperCase()};
+          }
+
+          const runs = para.runs.length > 0 ? para.runs : [{text: ''}];
+          runs.forEach((run, rIdx) => {
+            const resolved = resolveRunStyle(run, el);
+            const isFirstRun = rIdx === 0;
+            const isLastRun = rIdx === runs.length - 1;
+            const runLink = resolvePptxHyperlink(resolved.link ?? el.link);
+            const runText = applyTextTransform(run.text, el.textTransform);
+            const runOpts: PptxGenJS.TextPropsOptions = {
+              fontFace: resolved.fontFamily || 'Arial',
+              fontSize: Math.max(8, Math.round(resolved.fontSize * fontScale * 0.75)),
+              bold: resolved.bold,
+              italic: resolved.italic,
+              underline: resolved.underline ? {style: 'sng'} : undefined,
+              strike: resolved.strike ? 'sngStrike' : undefined,
+              color: stripHexHash(resolved.color, '0F172A'),
+              highlight: resolved.highlight
+                ? stripHexHash(resolved.highlight, 'FEF08A')
+                : undefined,
+              superscript: resolved.superscript || undefined,
+              subscript: resolved.subscript || undefined,
+              charSpacing: resolved.letterSpacing
+                ? Math.round(resolved.letterSpacing * 0.75)
+                : undefined,
+              hyperlink: runLink,
+              align: paraAlign,
+              rtlMode: paraDir === 'rtl' ? true : undefined,
+              breakLine: isLastRun && !isLastPara,
+            };
+            if (isFirstRun) {
+              if (bulletOpt !== undefined) runOpts.bullet = bulletOpt;
+              if (paraLevel > 0) runOpts.indentLevel = paraLevel;
+              if (paraSpaceBefore && paraSpaceBefore > 0) {
+                runOpts.paraSpaceBefore = Math.round(paraSpaceBefore * 0.75);
+              }
+              if (paraSpaceAfter && paraSpaceAfter > 0) {
+                runOpts.paraSpaceAfter = Math.round(paraSpaceAfter * 0.75);
+              }
+            }
+            textItems.push({text: runText, options: runOpts});
+          });
+        });
+
+        const fitMode =
+          el.autoFitMode === 'none'
+            ? ('none' as const)
+            : el.autoFitMode === 'resize-shape'
+              ? ('resize' as const)
+              : ('shrink' as const);
+
+        slide.addText(textItems.length > 0 ? textItems : [{text: ''}], {
           x,
           y,
           w,
           h,
-          fontFace: el.fontFamily || 'Arial',
-          fontSize: Math.max(8, Math.round(fit.fittedFontSize * 0.75)),
-          bold: Boolean(el.bold),
-          italic: Boolean(el.italic),
-          underline: el.underline ? {style: 'sng'} : undefined,
-          strike: el.strikethrough ? 'sngStrike' : undefined,
-          charSpacing: el.letterSpacing ? Math.round(el.letterSpacing * 0.75) : undefined,
           align: el.align ?? 'left',
-          color: stripHexHash(el.color, '0F172A'),
+          rtlMode: el.dir === 'rtl' ? true : undefined,
           fill:
             el.fill && el.fill !== 'transparent'
               ? {color: stripHexHash(el.fill, 'FFFFFF')}
@@ -1106,8 +1219,8 @@ export async function deckToPptxBytes(
           shadow: pptShadow,
           rotate: el.rotation || 0,
           valign: el.verticalAlign ?? 'top',
-          margin: 4,
-          fit: 'shrink',
+          margin: Math.max(2, Math.round((el.padding ?? 4) * 0.75)),
+          fit: fitMode,
         });
       } else if (el.type === 'shape') {
         const pptShape = mapShapeKindToPptxPreset(el.shapeKind) as PptxGenJS.SHAPE_NAME;
@@ -1264,12 +1377,29 @@ export async function deckToPptxBytes(
   });
 
   const output = await pptx.write({outputType: 'uint8array'});
-  if (output instanceof Uint8Array) return output;
-  if (output instanceof ArrayBuffer) return new Uint8Array(output);
-  if (typeof Blob !== 'undefined' && output instanceof Blob) {
-    return new Uint8Array(await output.arrayBuffer());
+  let rawBytes: Uint8Array;
+  if (output instanceof Uint8Array) rawBytes = output;
+  else if (output instanceof ArrayBuffer) rawBytes = new Uint8Array(output);
+  else if (typeof Blob !== 'undefined' && output instanceof Blob) {
+    rawBytes = new Uint8Array(await output.arrayBuffer());
+  } else {
+    throw new Error('Unexpected PptxGenJS output type');
   }
-  throw new Error('Unexpected PptxGenJS output type');
+
+  const {postProcessPptxZip} = await import('./slidesPptxFidelity');
+  return postProcessPptxZip(rawBytes, deck, options);
+}
+
+/**
+ * Exports a PresentationDeck to a genuine OpenXML .pptx binary using PptxGenJS (MIT)
+ * with OOXML fidelity post-processing.
+ */
+export async function deckToPptxBytes(
+  deck: PresentationDeck,
+  options?: DeckExportOptions,
+): Promise<Uint8Array> {
+  const {bytes} = await deckToPptxWithReport(deck, options);
+  return bytes;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -1313,15 +1443,117 @@ function parseEmuBox(
   const emuPerPxY = slideCyEmu / targetH;
   const rawX = Math.round(Number(offMatch[1]) / emuPerPxX);
   const rawY = Math.round(Number(offMatch[2]) / emuPerPxY);
-  const x = Math.max(0, Math.min(targetW - 24, rawX));
-  const y = Math.max(0, Math.min(targetH - 18, rawY));
-  const rawW = Math.max(24, Math.round(Number(extMatch[1]) / emuPerPxX));
-  const rawH = Math.max(18, Math.round(Number(extMatch[2]) / emuPerPxY));
+  const x = Math.max(0, Math.min(targetW - 12, rawX));
+  const y = Math.max(0, Math.min(targetH - 12, rawY));
+  const rawW = Math.max(12, Math.round(Number(extMatch[1]) / emuPerPxX));
+  const rawH = Math.max(12, Math.round(Number(extMatch[2]) / emuPerPxY));
   return {
     x,
     y,
     width: Math.min(rawW, targetW - x),
     height: Math.min(rawH, targetH - y),
+  };
+}
+
+function parseXfrmMeta(xmlChunk: string): {
+  rotation: number;
+  flipX?: boolean;
+  flipY?: boolean;
+} {
+  const xfrm = xmlChunk.match(/<a:xfrm([^>]*)>/)?.[1] ?? '';
+  const rotMatch = xfrm.match(/\brot="(-?\d+)"/);
+  const rotation = rotMatch ? Math.round((Number(rotMatch[1]) / 60000) % 360) : 0;
+  const flipX = /\bflipH="1"/.test(xfrm) || undefined;
+  const flipY = /\bflipV="1"/.test(xfrm) || undefined;
+  return {rotation, flipX, flipY};
+}
+
+function parseGradFillXml(xmlChunk: string): import('./slidesTypes').LinearGradientSpec | undefined {
+  const gradBlock = xmlChunk.match(/<a:gradFill\b[^>]*>([\s\S]*?)<\/a:gradFill>/)?.[1];
+  if (!gradBlock) return undefined;
+  const stopColors = Array.from(
+    gradBlock.matchAll(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/g),
+  ).map((m) => `#${m[1].toUpperCase()}`);
+  if (stopColors.length < 2) return undefined;
+  const angMatch = gradBlock.match(/<a:lin\b[^>]*ang="(-?\d+)"/);
+  const angle = angMatch ? Math.round(((Number(angMatch[1]) / 60000) % 360 + 360) % 360) : 135;
+  return {
+    type: 'linear',
+    from: stopColors[0],
+    to: stopColors[stopColors.length - 1],
+    angle,
+  };
+}
+
+function parseOuterShadowXml(xmlChunk: string): import('./slidesTypes').ElementShadow | undefined {
+  const shdwMatch = xmlChunk.match(/<a:outerShdw\b([^>]*)>([\s\S]*?)<\/a:outerShdw>/);
+  if (!shdwMatch) return undefined;
+  const attrs = shdwMatch[1];
+  const inner = shdwMatch[2];
+  const blurRad = Number(attrs.match(/\bblurRad="(\d+)"/)?.[1] ?? 133350);
+  const dist = Number(attrs.match(/\bdist="(\d+)"/)?.[1] ?? 57150);
+  const dir = Number(attrs.match(/\bdir="(\d+)"/)?.[1] ?? 5400000);
+  const color = inner.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/)?.[1] ?? '0F172A';
+  const alpha = inner.match(/<a:alpha\b[^>]*val="(\d+)"/)?.[1];
+  const rad = ((dir / 60000) * Math.PI) / 180;
+  const distPx = dist / 9525;
+  return {
+    enabled: true,
+    color: `#${color.toUpperCase()}`,
+    blur: Math.max(1, Math.round(blurRad / 9525)),
+    offsetX: Math.round(Math.cos(rad) * distPx),
+    offsetY: Math.round(Math.sin(rad) * distPx),
+    opacity: alpha ? Number((Number(alpha) / 100000).toFixed(2)) : 0.22,
+  };
+}
+
+function parseDashStyleXml(spPrBlock: string): import('./slidesTypes').StrokeDashStyle | undefined {
+  const prst = spPrBlock.match(/<a:prstDash\b[^>]*val="([^"]+)"/)?.[1];
+  if (!prst) return undefined;
+  if (prst === 'dash' || prst === 'lgDash' || prst === 'dashDot') return 'dashed';
+  if (prst === 'sysDot' || prst === 'dot') return 'dotted';
+  return 'solid';
+}
+
+function parseOpacityXml(block: string): number | undefined {
+  const alphaMod = block.match(/<a:alphaModFix\b[^>]*amt="(\d+)"/)?.[1];
+  if (alphaMod) {
+    const val = Number(alphaMod) / 100000;
+    if (val >= 0 && val < 0.999) return Number(val.toFixed(2));
+  }
+  const fillAlpha = block.match(
+    /<a:(?:solidFill|gradFill)[\s\S]*?<a:srgbClr\b[^>]*>[\s\S]*?<a:alpha\b[^>]*val="(\d+)"/,
+  )?.[1];
+  if (fillAlpha) {
+    const val = Number(fillAlpha) / 100000;
+    if (val >= 0 && val < 0.999) return Number(val.toFixed(2));
+  }
+  return undefined;
+}
+
+function parseAltTextDescr(block: string): string | undefined {
+  const m = block.match(/<p:cNvPr\b[^>]*\bdescr="([^"]+)"/);
+  return m?.[1] ? decodeXmlEntities(m[1]) : undefined;
+}
+
+function parseSrcRectCrop(pXml: string): import('./slidesTypes').ImageCropRect | undefined {
+  const m = pXml.match(/<a:srcRect\b([^>]*)\/?>/);
+  if (!m) return undefined;
+  const attrs = m[1];
+  const l = Number(attrs.match(/\bl="(-?\d+)"/)?.[1] ?? 0) / 100000;
+  const t = Number(attrs.match(/\bt="(-?\d+)"/)?.[1] ?? 0) / 100000;
+  const r = Number(attrs.match(/\br="(-?\d+)"/)?.[1] ?? 0) / 100000;
+  const b = Number(attrs.match(/\bb="(-?\d+)"/)?.[1] ?? 0) / 100000;
+  if (l === 0 && t === 0 && r === 0 && b === 0) return undefined;
+  const x = Math.max(0, Math.min(0.9, l));
+  const y = Math.max(0, Math.min(0.9, t));
+  const width = Math.max(0.1, Math.min(1 - x, 1 - x - Math.max(0, r)));
+  const height = Math.max(0.1, Math.min(1 - y, 1 - y - Math.max(0, b)));
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    width: Number(width.toFixed(4)),
+    height: Number(height.toFixed(4)),
   };
 }
 
@@ -1436,9 +1668,11 @@ export async function pptxBytesToDeck(
     const slideNum = Number(slidePath.match(/slide(\d+)\.xml/i)?.[1] ?? 1);
     const xml = await zip.files[slidePath].async('string');
 
-    // Background color
-    const bgMatch = xml.match(/<p:bg>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
-    const background = bgMatch ? `#${bgMatch[1]}` : theme.background;
+    // Background color & optional gradient
+    const bgBlock = xml.match(/<p:bg\b[^>]*>([\s\S]*?)<\/p:bg>/)?.[1] ?? '';
+    const backgroundGradient = parseGradFillXml(bgBlock);
+    const bgMatch = bgBlock.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+    const background = backgroundGradient?.from ?? (bgMatch ? `#${bgMatch[1]}` : theme.background);
 
     // Parse slide relationships for embedded media & notes
     const relsPath = `ppt/slides/_rels/slide${slideNum}.xml.rels`;
@@ -1476,21 +1710,32 @@ export async function pptxBytesToDeck(
       const prstMatch = spPrBlock.match(/<a:prstGeom\b[^>]*prst="([^"]+)"/);
       const prst = prstMatch?.[1] ?? 'rect';
       const hasNoFill = /<a:noFill\b/.test(spPrBlock);
-      const fillMatch = hasNoFill
-        ? null
-        : spPrBlock.match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      const shapeGradFill = hasNoFill ? undefined : parseGradFillXml(spPrBlock);
+      const fillMatch =
+        hasNoFill || shapeGradFill
+          ? null
+          : spPrBlock.match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
       const textColorMatch = rPrBlock.match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
       const szMatch = spXml.match(/<a:rPr\b[^>]*\bsz="(\d+)"/);
       const boldMatch = spXml.match(/<a:rPr\b[^>]*\bb="1"/);
       const italicMatch = spXml.match(/<a:rPr\b[^>]*\bi="1"/);
-      const alignMatch = spXml.match(/<a:pPr\b[^>]*\balgn="(l|ctr|r)"/);
+      const alignMatch = spXml.match(/<a:pPr\b[^>]*\balgn="(l|ctr|r|just)"/);
       const latinFontMatch =
         spXml.match(/<a:latin\b[^>]*typeface="([^"]+)"/) ??
         spXml.match(/<a:ea\b[^>]*typeface="([^"]+)"/);
       const normAutofitMatch = spXml.match(/<a:normAutofit\b[^>]*fontScale="(\d+)"/);
       const bodyPrMatch = spXml.match(/<a:bodyPr\b([^>]*)>/);
+      const xfrmMeta = parseXfrmMeta(spPrBlock);
+      const altText = parseAltTextDescr(spXml);
+      const shadow = parseOuterShadowXml(spPrBlock);
+      const dashStyle = parseDashStyleXml(spPrBlock);
+      const opacity = parseOpacityXml(spPrBlock) ?? parseOpacityXml(spXml);
+      const lnBlock = spPrBlock.match(/<a:ln\b([^>]*)>([\s\S]*?)<\/a:ln>/);
+      const lnColorMatch = lnBlock?.[2].match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      const lnWidthEmu = Number(lnBlock?.[1].match(/\bw="(\d+)"/)?.[1] ?? 0);
+      const lnWidthPx = lnWidthEmu > 0 ? Math.max(1, Math.round(lnWidthEmu / 12700)) : 0;
 
-      if (text.length > 0 && (prst === 'rect' || !fillMatch)) {
+      if (text.length > 0 && !shapeGradFill && (prst === 'rect' || !fillMatch)) {
         // Scale OOXML point size (1/100 pt) into our 960px canvas coordinates (relative to slide width)
         const widthInches = slideCxEmu / 914400;
         const ptToCanvasPx = dims.width / (widthInches * 72);
@@ -1511,22 +1756,178 @@ export async function pptxBytesToDeck(
         );
         const bold = Boolean(boldMatch) || (role === 'title' && !szMatch);
         const italic = Boolean(italicMatch);
-        const align: 'left' | 'center' | 'right' =
-          alignMatch?.[1] === 'ctr' ? 'center' : alignMatch?.[1] === 'r' ? 'right' : 'left';
+        const align: TextAlignKind =
+          alignMatch?.[1] === 'ctr'
+            ? 'center'
+            : alignMatch?.[1] === 'r'
+              ? 'right'
+              : alignMatch?.[1] === 'just'
+                ? 'justify'
+                : 'left';
 
-        // Parse bodyPr insets if specified
+        // Parse bodyPr insets & multi-column count if specified
         let padding = 4;
+        let columns: 1 | 2 | 3 | undefined;
+        let boxDir: TextDirection | undefined;
         if (bodyPrMatch) {
           const insMatch = bodyPrMatch[1].match(/\blIns="(\d+)"/);
           if (insMatch) {
             const insPx = Math.round(Number(insMatch[1]) / (slideCxEmu / dims.width));
             padding = Math.max(2, Math.min(14, insPx));
           }
+          const numColMatch = bodyPrMatch[1].match(/\bnumCol="(\d+)"/);
+          if (numColMatch) {
+            const nc = Number(numColMatch[1]);
+            if (nc === 2 || nc === 3) columns = nc;
+          }
+          if (/\brtlCol="1"/.test(bodyPrMatch[1])) boxDir = 'rtl';
         }
+
+        // Parse rich paragraphs & per-run formatting from <a:p> / <a:r>
+        const parsedParagraphs: SlideTextParagraph[] = [];
+        const paraRe = /<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = paraRe.exec(spXml)) !== null) {
+          const pInner = pm[1];
+          const pPrMatch = pInner.match(/<a:pPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:pPr>)/);
+          const pPrAttrs = pPrMatch?.[1] ?? '';
+          const pPrBody = pPrMatch?.[2] ?? '';
+
+          const pAlignAttr = pPrAttrs.match(/\balgn="(l|ctr|r|just)"/)?.[1];
+          const pAlign: TextAlignKind | undefined =
+            pAlignAttr === 'ctr'
+              ? 'center'
+              : pAlignAttr === 'r'
+                ? 'right'
+                : pAlignAttr === 'just'
+                  ? 'justify'
+                  : pAlignAttr === 'l'
+                    ? 'left'
+                    : undefined;
+          const pLvlMatch = pPrAttrs.match(/\blvl="(\d+)"/);
+          const pLevel = pLvlMatch ? Math.max(0, Math.min(4, Number(pLvlMatch[1]))) : undefined;
+          const pDir: TextDirection | undefined = /\brtl="1"/.test(pPrAttrs) ? 'rtl' : undefined;
+          if (pDir === 'rtl' && !boxDir) boxDir = 'rtl';
+
+          let pListStyle: SlideListStyle | undefined;
+          let pCustomBullet: string | undefined;
+          const buAuto = pPrBody.match(/<a:buAutoNum\b[^>]*type="([^"]+)"/);
+          const buChar = pPrBody.match(/<a:buChar\b[^>]*char="([^"]+)"/);
+          if (buAuto) {
+            const t = buAuto[1].toLowerCase();
+            pListStyle = t.includes('alpha') ? 'alpha' : t.includes('roman') ? 'roman' : 'numbered';
+          } else if (buChar) {
+            const ch = decodeXmlEntities(buChar[1]);
+            if (ch === '•' || ch === '\u2022') pListStyle = 'bullet';
+            else if (ch === '–' || ch === '-' || ch === '\u2013') pListStyle = 'dash';
+            else {
+              pListStyle = 'custom';
+              pCustomBullet = ch.slice(0, 3);
+            }
+          }
+
+          const spcBefVal = pPrBody.match(/<a:spcBef>[\s\S]*?<a:spcPts\b[^>]*val="(\d+)"/)?.[1];
+          const spcAftVal = pPrBody.match(/<a:spcAft>[\s\S]*?<a:spcPts\b[^>]*val="(\d+)"/)?.[1];
+          const pSpaceBefore = spcBefVal
+            ? Math.round((Number(spcBefVal) / 100) * ptToCanvasPx)
+            : undefined;
+          const pSpaceAfter = spcAftVal
+            ? Math.round((Number(spcAftVal) / 100) * ptToCanvasPx)
+            : undefined;
+
+          const pRuns: SlideTextRun[] = [];
+          const runRe = /<a:r\b[^>]*>([\s\S]*?)<\/a:r>/g;
+          let rm: RegExpExecArray | null;
+          while ((rm = runRe.exec(pInner)) !== null) {
+            const rInner = rm[1];
+            const tVal = rInner.match(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/)?.[1];
+            if (tVal === undefined) continue;
+            const runText = decodeXmlEntities(tVal);
+            const rPrM = rInner.match(/<a:rPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:rPr>)/);
+            const rAttrs = rPrM?.[1] ?? '';
+            const rBody = rPrM?.[2] ?? '';
+
+            const runObj: SlideTextRun = {text: runText};
+            if (/\bb="1"/.test(rAttrs)) runObj.bold = true;
+            if (/\bi="1"/.test(rAttrs)) runObj.italic = true;
+            const uVal = rAttrs.match(/\bu="([^"]+)"/)?.[1];
+            if (uVal && uVal !== 'none') runObj.underline = true;
+            const stVal = rAttrs.match(/\bstrike="([^"]+)"/)?.[1];
+            if (stVal && stVal !== 'noStrike') runObj.strike = true;
+            const rSz = rAttrs.match(/\bsz="(\d+)"/)?.[1];
+            if (rSz) {
+              runObj.fontSize = Math.max(
+                8,
+                Math.min(120, Math.round((Number(rSz) / 100) * ptToCanvasPx * ooxmlScale)),
+              );
+            }
+            const rBase = rAttrs.match(/\bbaseline="(-?\d+)"/)?.[1];
+            if (rBase) {
+              const bNum = Number(rBase);
+              if (bNum > 0) runObj.superscript = true;
+              else if (bNum < 0) runObj.subscript = true;
+            }
+            const rSpc = rAttrs.match(/\bspc="(-?\d+)"/)?.[1];
+            if (rSpc) {
+              const spcPx = Math.round((Number(rSpc) / 100) * ptToCanvasPx);
+              if (spcPx !== 0) runObj.letterSpacing = spcPx;
+            }
+            const rColor = rBody.match(
+              /<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/,
+            )?.[1];
+            if (rColor) runObj.color = `#${rColor.toUpperCase()}`;
+            const rHighlight = rBody.match(
+              /<a:highlight>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/,
+            )?.[1];
+            if (rHighlight) runObj.highlight = `#${rHighlight.toUpperCase()}`;
+            const rLatin = rBody.match(/<a:latin\b[^>]*typeface="([^"]+)"/)?.[1];
+            if (rLatin) {
+              runObj.fontFamily = resolveImportedFontName(rLatin, themeFonts, role, theme);
+            }
+            const hlinkRid = rBody.match(/<a:hlinkClick\b[^>]*r:id="([^"]+)"/)?.[1];
+            if (hlinkRid && relMap[hlinkRid]) {
+              const target = relMap[hlinkRid];
+              const safeUrl = sanitizeSlideLinkUrl(target);
+              if (safeUrl) {
+                runObj.link = {type: 'url', value: safeUrl};
+              } else {
+                const slideTarget = target.match(/slide(\d+)\.xml/i)?.[1];
+                if (slideTarget) runObj.link = {type: 'slide', value: slideTarget};
+              }
+            }
+            pRuns.push(runObj);
+          }
+
+          if (pRuns.length > 0 || parsedParagraphs.length > 0) {
+            parsedParagraphs.push({
+              runs: pRuns.length > 0 ? pRuns : [{text: ''}],
+              ...(pAlign ? {align: pAlign} : {}),
+              ...(pLevel ? {level: pLevel} : {}),
+              ...(pListStyle ? {listStyle: pListStyle} : {}),
+              ...(pCustomBullet ? {customBullet: pCustomBullet} : {}),
+              ...(pSpaceBefore ? {spaceBefore: pSpaceBefore} : {}),
+              ...(pSpaceAfter ? {spaceAfter: pSpaceAfter} : {}),
+              ...(pDir ? {dir: pDir} : {}),
+            });
+          }
+        }
+        // Trim trailing empty paragraphs if they match extractParagraphText trim
+        while (
+          parsedParagraphs.length > 1 &&
+          parsedParagraphs[parsedParagraphs.length - 1].runs.every((r) => !r.text)
+        ) {
+          parsedParagraphs.pop();
+        }
+        const normalizedParas =
+          parsedParagraphs.length > 0 ? normalizeParagraphs(parsedParagraphs) : undefined;
+        const firstListStyle = normalizedParas?.find((p) => p.listStyle)?.listStyle;
+        const firstCustomBullet = normalizedParas?.find((p) => p.customBullet)?.customBullet;
 
         const baseLineHeight = 1.32;
         const fit = fitTextToSlideBox({
           text,
+          listStyle: firstListStyle,
+          customBullet: firstCustomBullet,
           width: box.width,
           height: box.height,
           fontSize: requestedFontSize,
@@ -1536,6 +1937,7 @@ export async function pptxBytesToDeck(
           italic,
           fontFamily,
           allowAutoShrink: true,
+          columns,
         });
 
         elements.push({
@@ -1546,8 +1948,14 @@ export async function pptxBytesToDeck(
           y: box.y,
           width: box.width,
           height: box.height,
-          rotation: 0,
-          text,
+          rotation: xfrmMeta.rotation,
+          flipX: xfrmMeta.flipX,
+          flipY: xfrmMeta.flipY,
+          opacity,
+          altText,
+          shadow,
+          text: normalizedParas ? paragraphsToPlainText(normalizedParas) : text,
+          paragraphs: normalizedParas,
           fontFamily,
           fontSize: fit.fittedFontSize,
           originalFontSize: fit.wasAutoShrunk ? requestedFontSize : undefined,
@@ -1556,13 +1964,17 @@ export async function pptxBytesToDeck(
           bold,
           italic,
           align,
+          listStyle: firstListStyle,
+          customBullet: firstCustomBullet,
+          columns,
+          dir: boxDir,
           color: textColorMatch ? `#${textColorMatch[1]}` : theme.headingColor,
           fill: fillMatch ? `#${fillMatch[1]}` : undefined,
           padding,
           lineHeight: fit.fittedLineHeight,
         });
         textIdx += 1;
-      } else if (fillMatch || prst !== 'rect') {
+      } else if (shapeGradFill || fillMatch || prst !== 'rect') {
         const shapeKind: ShapeKind = mapPptxPresetToShapeKind(prst);
         elements.push({
           id: createSlideUid('shp'),
@@ -1572,10 +1984,17 @@ export async function pptxBytesToDeck(
           y: box.y,
           width: box.width,
           height: box.height,
-          rotation: 0,
-          fill: fillMatch ? `#${fillMatch[1]}` : theme.primary,
-          stroke: 'transparent',
-          strokeWidth: 0,
+          rotation: xfrmMeta.rotation,
+          flipX: xfrmMeta.flipX,
+          flipY: xfrmMeta.flipY,
+          opacity,
+          altText,
+          shadow,
+          fill: shapeGradFill?.from ?? (fillMatch ? `#${fillMatch[1]}` : theme.primary),
+          gradientFill: shapeGradFill,
+          stroke: lnColorMatch ? `#${lnColorMatch[1]}` : 'transparent',
+          strokeWidth: lnColorMatch ? Math.max(1, lnWidthPx) : 0,
+          dashStyle,
           label: text || undefined,
           labelColor: textColorMatch ? `#${textColorMatch[1]}` : '#FFFFFF',
         });
@@ -1654,6 +2073,12 @@ export async function pptxBytesToDeck(
         width: 420,
         height: 280,
       };
+      const picXfrm = parseXfrmMeta(pXml);
+      const picCrop = parseSrcRectCrop(pXml);
+      const picDescr = parseAltTextDescr(pXml);
+      const picShadow = parseOuterShadowXml(pXml);
+      const picOpacity = parseOpacityXml(pXml);
+      const isEllipseMask = /<a:prstGeom\b[^>]*prst="ellipse"/.test(pXml);
       elements.push({
         id: createSlideUid('img'),
         type: 'image',
@@ -1661,9 +2086,16 @@ export async function pptxBytesToDeck(
         y: box.y,
         width: box.width,
         height: box.height,
-        rotation: 0,
+        rotation: picXfrm.rotation,
+        flipX: picXfrm.flipX,
+        flipY: picXfrm.flipY,
+        opacity: picOpacity,
+        shadow: picShadow,
+        crop: picCrop,
+        maskShape: isEllipseMask ? 'circle' : undefined,
+        altText: picDescr,
         src: `data:${mime};base64,${uint8ToBase64(mediaBytes)}`,
-        alt: `Slide ${slideNum} image`,
+        alt: picDescr || `Slide ${slideNum} image`,
       });
     }
 
@@ -1680,6 +2112,7 @@ export async function pptxBytesToDeck(
       id: createSlideUid('slide'),
       layout: 'blank',
       background,
+      backgroundGradient,
       transition: 'fade',
       notes,
       elements,
@@ -1764,6 +2197,7 @@ export async function deckToPdfBytes(
   const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique);
+  const fontBoldItalic = await pdf.embedFont(StandardFonts.HelveticaBoldOblique);
   const theme = getSlideTheme(deck.themeId);
 
   const includeHiddenSlides = options?.includeHiddenSlides ?? true;
@@ -1777,15 +2211,32 @@ export async function deckToPdfBytes(
     const slide = finalSlides[sIdx];
     const page = pdf.addPage([slideW, slideH]);
 
-    // Background fill (uses gradient start color fallback in PDF)
-    const pdfBgColor = slide.backgroundGradient?.from ?? slide.background ?? '#FFFFFF';
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width: slideW,
-      height: slideH,
-      color: hexToPdfRgb(pdfBgColor),
-    });
+    // Background fill (renders smooth gradient bands when backgroundGradient is set)
+    if (slide.backgroundGradient) {
+      const [r1, g1, b1] = hexToRgbComponents(slide.backgroundGradient.from);
+      const [r2, g2, b2] = hexToRgbComponents(slide.backgroundGradient.to);
+      const steps = 16;
+      const bandW = slideW / steps;
+      for (let i = 0; i < steps; i += 1) {
+        const t = i / (steps - 1);
+        page.drawRectangle({
+          x: i * bandW,
+          y: 0,
+          width: bandW + 1,
+          height: slideH,
+          color: rgb(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t),
+        });
+      }
+    } else {
+      const pdfBgColor = slide.background ?? '#FFFFFF';
+      page.drawRectangle({
+        x: 0,
+        y: 0,
+        width: slideW,
+        height: slideH,
+        color: hexToPdfRgb(pdfBgColor),
+      });
+    }
 
     if (deck.master.showAccentBar) {
       page.drawRectangle({
@@ -1804,9 +2255,41 @@ export async function deckToPdfBytes(
 
     for (const el of flatElements) {
       const pdfY = slideH - el.y - el.height;
+      const elOpacity = el.opacity ?? 1;
 
       if (el.type === 'shape') {
         const effectiveFill = el.gradientFill?.from ?? el.fill;
+        const dashArr =
+          el.dashStyle === 'dashed'
+            ? [8, 5]
+            : el.dashStyle === 'dotted'
+              ? [2, 4]
+              : undefined;
+
+        if (el.shadow?.enabled && !isLineLikeShape(el.shapeKind)) {
+          const sx = el.x + (el.shadow.offsetX ?? 0);
+          const sy = pdfY - (el.shadow.offsetY ?? 6);
+          if (el.shapeKind === 'ellipse') {
+            page.drawEllipse({
+              x: sx + el.width / 2,
+              y: sy + el.height / 2,
+              xScale: el.width / 2,
+              yScale: el.height / 2,
+              color: hexToPdfRgb(el.shadow.color || '#0F172A'),
+              opacity: (el.shadow.opacity ?? 0.22) * elOpacity,
+            });
+          } else {
+            page.drawRectangle({
+              x: sx,
+              y: sy,
+              width: el.width,
+              height: el.height,
+              color: hexToPdfRgb(el.shadow.color || '#0F172A'),
+              opacity: (el.shadow.opacity ?? 0.22) * elOpacity,
+            });
+          }
+        }
+
         if (el.shapeKind === 'ellipse') {
           page.drawEllipse({
             x: el.x + el.width / 2,
@@ -1817,9 +2300,12 @@ export async function deckToPdfBytes(
               effectiveFill && effectiveFill !== 'transparent'
                 ? hexToPdfRgb(effectiveFill)
                 : undefined,
+            opacity: elOpacity,
             borderColor:
               el.stroke && el.stroke !== 'transparent' ? hexToPdfRgb(el.stroke) : undefined,
             borderWidth: el.strokeWidth || 0,
+            borderOpacity: elOpacity,
+            borderDashArray: dashArr,
           });
         } else if (isLineLikeShape(el.shapeKind)) {
           page.drawLine({
@@ -1827,21 +2313,56 @@ export async function deckToPdfBytes(
             end: {x: el.x + el.width, y: pdfY + el.height / 2},
             thickness: Math.max(2, el.strokeWidth || 2),
             color: hexToPdfRgb(el.fill || theme.primary),
+            opacity: elOpacity,
+            dashArray: dashArr,
           });
         } else {
-          page.drawRectangle({
-            x: el.x,
-            y: pdfY,
-            width: el.width,
-            height: el.height,
-            color:
-              effectiveFill && effectiveFill !== 'transparent'
-                ? hexToPdfRgb(effectiveFill)
-                : undefined,
-            borderColor:
-              el.stroke && el.stroke !== 'transparent' ? hexToPdfRgb(el.stroke) : undefined,
-            borderWidth: el.strokeWidth || 0,
-          });
+          if (el.gradientFill) {
+            const [r1, g1, b1] = hexToRgbComponents(el.gradientFill.from);
+            const [r2, g2, b2] = hexToRgbComponents(el.gradientFill.to);
+            const bands = 12;
+            const bw = el.width / bands;
+            for (let i = 0; i < bands; i += 1) {
+              const t = i / (bands - 1);
+              page.drawRectangle({
+                x: el.x + i * bw,
+                y: pdfY,
+                width: bw + 0.5,
+                height: el.height,
+                color: rgb(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t),
+                opacity: elOpacity,
+              });
+            }
+            if (el.stroke && el.stroke !== 'transparent' && el.strokeWidth > 0) {
+              page.drawRectangle({
+                x: el.x,
+                y: pdfY,
+                width: el.width,
+                height: el.height,
+                borderColor: hexToPdfRgb(el.stroke),
+                borderWidth: el.strokeWidth,
+                borderOpacity: elOpacity,
+                borderDashArray: dashArr,
+              });
+            }
+          } else {
+            page.drawRectangle({
+              x: el.x,
+              y: pdfY,
+              width: el.width,
+              height: el.height,
+              color:
+                effectiveFill && effectiveFill !== 'transparent'
+                  ? hexToPdfRgb(effectiveFill)
+                  : undefined,
+              opacity: elOpacity,
+              borderColor:
+                el.stroke && el.stroke !== 'transparent' ? hexToPdfRgb(el.stroke) : undefined,
+              borderWidth: el.strokeWidth || 0,
+              borderOpacity: elOpacity,
+              borderDashArray: dashArr,
+            });
+          }
         }
         if (el.label && !isLineLikeShape(el.shapeKind)) {
           const safe = sanitizePdfText(el.label);
@@ -1851,6 +2372,7 @@ export async function deckToPdfBytes(
             size: Math.min(20, Math.max(10, el.labelFontSize ?? 13)),
             font: el.labelBold === false ? fontRegular : fontBold,
             color: hexToPdfRgb(el.labelColor || '#FFFFFF'),
+            opacity: elOpacity,
           });
         }
       } else if (el.type === 'text') {
@@ -1864,17 +2386,17 @@ export async function deckToPdfBytes(
             width: el.width,
             height: el.height,
             color: hasFill ? hexToPdfRgb(el.fill!) : undefined,
+            opacity: elOpacity,
             borderColor: hasBorder ? hexToPdfRgb(el.borderColor!) : undefined,
             borderWidth: hasBorder ? el.borderWidth : 0,
+            borderOpacity: elOpacity,
           });
         }
-        const transformed = applyTextTransform(
-          formatListDisplayText(el.text, el.listStyle),
-          el.textTransform,
-        );
+        const plain = el.paragraphs ? paragraphsToPlainText(el.paragraphs) : el.text;
         const fit = fitTextToSlideBox({
-          text: transformed,
-          listStyle: 'none',
+          text: plain,
+          listStyle: el.listStyle,
+          customBullet: el.customBullet,
           width: el.width,
           height: el.height,
           fontSize: el.fontSize,
@@ -1884,27 +2406,63 @@ export async function deckToPdfBytes(
           italic: el.italic,
           fontFamily: el.fontFamily,
           allowAutoShrink: el.autoShrink !== false,
+          autoFitMode: el.autoFitMode,
+          columns: el.columns,
+          spaceBefore: el.spaceBefore,
+          spaceAfter: el.spaceAfter,
         });
-        const font = el.bold ? fontBold : el.italic ? fontItalic : fontRegular;
-        const size = Math.max(9, fit.fittedFontSize);
-        const approxCharW = size * 0.54;
-        const maxChars = Math.max(12, Math.floor((el.width - 12) / approxCharW));
-        const display = sanitizePdfText(transformed);
-        const lines = wrapTextLines(display, maxChars);
-        const lineStep = size * fit.fittedLineHeight;
-        let cursorY = slideH - el.y - size - 4;
-        for (const line of lines) {
-          if (cursorY < pdfY) break;
-          if (line.length > 0) {
-            page.drawText(line, {
-              x: el.x + 4,
-              y: cursorY,
-              size,
-              font,
-              color: hexToPdfRgb(el.color || theme.headingColor),
+        const fontScale = el.fontSize > 0 ? fit.fittedFontSize / el.fontSize : 1;
+        const layout = layoutRichTextElement(el, fontScale);
+        for (const seg of layout.segments) {
+          const segPdfY = slideH - el.y - seg.y - seg.fontSize;
+          if (segPdfY < pdfY - 4) continue;
+          if (seg.highlight) {
+            page.drawRectangle({
+              x: el.x + seg.x,
+              y: segPdfY - seg.fontSize * 0.16,
+              width: Math.max(2, seg.width),
+              height: seg.fontSize * 1.2,
+              color: hexToPdfRgb(seg.highlight),
+              opacity: elOpacity,
             });
           }
-          cursorY -= lineStep;
+          const safeSeg = sanitizePdfText(seg.text);
+          if (safeSeg.length > 0) {
+            const segFont =
+              seg.bold && seg.italic
+                ? fontBoldItalic
+                : seg.bold
+                  ? fontBold
+                  : seg.italic
+                    ? fontItalic
+                    : fontRegular;
+            page.drawText(safeSeg, {
+              x: el.x + seg.x,
+              y: segPdfY,
+              size: Math.max(7, seg.fontSize),
+              font: segFont,
+              color: hexToPdfRgb(seg.color || theme.headingColor),
+              opacity: elOpacity,
+            });
+          }
+          if (seg.underline) {
+            page.drawLine({
+              start: {x: el.x + seg.x, y: segPdfY - 1.5},
+              end: {x: el.x + seg.x + seg.width, y: segPdfY - 1.5},
+              thickness: Math.max(0.75, seg.fontSize * 0.06),
+              color: hexToPdfRgb(seg.color || theme.headingColor),
+              opacity: elOpacity,
+            });
+          }
+          if (seg.strike) {
+            page.drawLine({
+              start: {x: el.x + seg.x, y: segPdfY + seg.fontSize * 0.34},
+              end: {x: el.x + seg.x + seg.width, y: segPdfY + seg.fontSize * 0.34},
+              thickness: Math.max(0.75, seg.fontSize * 0.06),
+              color: hexToPdfRgb(seg.color || theme.headingColor),
+              opacity: elOpacity,
+            });
+          }
         }
       } else if (el.type === 'table') {
         const rowCount = Math.max(1, el.rows.length);

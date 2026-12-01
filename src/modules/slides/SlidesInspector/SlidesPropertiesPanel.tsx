@@ -7,7 +7,9 @@ import type {
   LayerDirection,
   MatchSizeMode,
 } from '../slidesGeometry';
+import type {RunStylePatch} from '../slidesRichText';
 import type {
+  RichTextSelectionRange,
   SlideAspectRatio,
   SlideChartKind,
   SlideElement,
@@ -30,6 +32,11 @@ export interface SlidesPropertiesPanelProps {
   aspectRatio?: SlideAspectRatio;
   master: SlideMasterSettings;
   readOnly?: boolean;
+  editingText?: boolean;
+  richSelection?: RichTextSelectionRange | null;
+  onFormatTextRange?: (patch: RunStylePatch) => void;
+  onClearTextFormatting?: () => void;
+  onChangeTextIndent?: (delta: number) => void;
   onUpdateElement: (id: string, patch: Partial<SlideElement>) => void;
   onDeleteElements: (ids: string[]) => void;
   onLayerAction: (dir: LayerDirection) => void;
@@ -52,6 +59,11 @@ export const SlidesPropertiesPanel: React.FC<SlidesPropertiesPanelProps> = ({
   aspectRatio = '16:9',
   master,
   readOnly = false,
+  editingText = false,
+  richSelection = null,
+  onFormatTextRange,
+  onClearTextFormatting,
+  onChangeTextIndent,
   onUpdateElement,
   onDeleteElements,
   onLayerAction,
@@ -304,10 +316,16 @@ export const SlidesPropertiesPanel: React.FC<SlidesPropertiesPanelProps> = ({
       {single.type === 'text' && (
         <TextPropertiesSection
           element={single}
+          slides={slides}
           themeId={themeId}
           aspectRatio={aspectRatio}
           disabled={disabled}
+          editingText={editingText}
+          richSelection={richSelection}
           onUpdate={(patch) => onUpdateElement(single.id, patch)}
+          onFormatTextRange={onFormatTextRange}
+          onClearTextFormatting={onClearTextFormatting}
+          onChangeTextIndent={onChangeTextIndent}
         />
       )}
 

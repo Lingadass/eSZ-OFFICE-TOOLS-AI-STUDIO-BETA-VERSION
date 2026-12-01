@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   ArrowRight,
@@ -14,28 +15,34 @@ import {
   FileText,
   Grid,
   Group,
+  Highlighter,
   Image as ImageIcon,
+  Indent,
   Italic,
   LayoutGrid,
   LayoutTemplate,
   Layers,
-  List,
-  ListOrdered,
   Magnet,
   Minus,
   MonitorPlay,
+  Outdent,
   Paintbrush,
   Palette,
   Play,
   Plus,
   Printer,
   Redo2,
+  RemoveFormatting,
   Save,
+  Search,
   Shapes,
   Sparkles,
+  SpellCheck,
   Square,
   Star,
   Strikethrough,
+  Subscript,
+  Superscript,
   Table2,
   Trash2,
   Triangle,
@@ -46,6 +53,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import {SLIDE_THEMES} from './slidesPure';
+import type {RunStylePatch} from './slidesRichText';
 import {
   SHAPE_CATALOG,
   getCurvedConnectorSvgPath,
@@ -62,6 +70,7 @@ import {
   type SlideDialogKind,
   type SlideElement,
   type SlideLayoutKind,
+  type SlideListStyle,
   type SlideRibbonTab,
   type SlideTransitionKind,
   type SlideViewMode,
@@ -81,6 +90,8 @@ interface SlidesRibbonProps {
   hasSlideGradient?: boolean;
   selectedElement: SlideElement | null;
   selectedCount?: number;
+  editingText?: boolean;
+  richFormat?: RunStylePatch | null;
   viewMode?: SlideViewMode;
   snapEnabled?: boolean;
   showGuides?: boolean;
@@ -89,6 +100,10 @@ interface SlidesRibbonProps {
   onToggleSnap?: () => void;
   onToggleGuides?: () => void;
   onToggleFormatPainter?: () => void;
+  onFormatTextRange?: (patch: RunStylePatch) => void;
+  onClearTextFormatting?: () => void;
+  onTransformTextCase?: (mode: 'upper' | 'lower' | 'title') => void;
+  onChangeTextIndent?: (delta: number) => void;
   onGroupSelection?: () => void;
   onUngroupSelection?: () => void;
   onSave: () => void;
@@ -131,6 +146,7 @@ const ToolBtn: React.FC<{
 }> = ({onClick, active, disabled, title, label, children}) => (
   <button
     type="button"
+    onMouseDown={(e) => e.preventDefault()}
     onClick={onClick}
     disabled={disabled}
     title={title}
@@ -195,6 +211,8 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   hasSlideGradient = false,
   selectedElement,
   selectedCount = selectedElement ? 1 : 0,
+  editingText = false,
+  richFormat = null,
   viewMode = 'normal',
   snapEnabled = true,
   showGuides = true,
@@ -203,6 +221,10 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   onToggleSnap,
   onToggleGuides,
   onToggleFormatPainter,
+  onFormatTextRange,
+  onClearTextFormatting,
+  onTransformTextCase,
+  onChangeTextIndent,
   onGroupSelection,
   onUngroupSelection,
   onSave,
@@ -347,13 +369,44 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   };
 
   const textEl = selectedElement?.type === 'text' ? selectedElement : null;
+  const activeFontFamily =
+    editingText && richFormat?.fontFamily ? richFormat.fontFamily : textEl?.fontFamily ?? 'Plus Jakarta Sans';
+  const activeFontSize =
+    editingText && richFormat?.fontSize ? richFormat.fontSize : textEl?.fontSize ?? 20;
+  const activeBold = editingText && richFormat ? Boolean(richFormat.bold) : Boolean(textEl?.bold);
+  const activeItalic =
+    editingText && richFormat ? Boolean(richFormat.italic) : Boolean(textEl?.italic);
+  const activeUnderline =
+    editingText && richFormat ? Boolean(richFormat.underline) : Boolean(textEl?.underline);
+  const activeStrike =
+    editingText && richFormat ? Boolean(richFormat.strike) : Boolean(textEl?.strikethrough);
+  const activeColor = editingText && richFormat?.color ? richFormat.color : textEl?.color ?? '#0F172A';
+  const activeHighlight =
+    editingText && richFormat ? richFormat.highlight : textEl?.highlight;
+  const activeSuper =
+    editingText && richFormat ? Boolean(richFormat.superscript) : Boolean(textEl?.superscript);
+  const activeSub =
+    editingText && richFormat ? Boolean(richFormat.subscript) : Boolean(textEl?.subscript);
+
+  const applyCharStyle = (patch: RunStylePatch, fallbackPatch: Partial<SlideElement>) => {
+    if (!textEl) return;
+    if (editingText && onFormatTextRange) {
+      onFormatTextRange(patch);
+    } else {
+      onUpdateSelectedElement(fallbackPatch);
+    }
+  };
+
   const fontOptions =
-    textEl?.fontFamily && !SLIDE_FONT_FAMILIES.includes(textEl.fontFamily)
-      ? [textEl.fontFamily, ...SLIDE_FONT_FAMILIES]
+    activeFontFamily && !SLIDE_FONT_FAMILIES.includes(activeFontFamily)
+      ? [activeFontFamily, ...SLIDE_FONT_FAMILIES]
       : SLIDE_FONT_FAMILIES;
 
   return (
-    <div className="shrink-0 border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div
+      data-slides-format-ui="true"
+      className="shrink-0 border-b border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
+    >
       <input
         ref={imageInputRef}
         type="file"
@@ -528,8 +581,10 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               <select
                 aria-label="Text font family"
                 disabled={!textEl}
-                value={textEl?.fontFamily ?? 'Plus Jakarta Sans'}
-                onChange={(e) => onUpdateSelectedElement({fontFamily: e.target.value})}
+                value={activeFontFamily}
+                onChange={(e) =>
+                  applyCharStyle({fontFamily: e.target.value}, {fontFamily: e.target.value})
+                }
                 className="h-7 w-28 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               >
                 {fontOptions.map((f) => (
@@ -538,50 +593,111 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
                   </option>
                 ))}
               </select>
-              <select
-                aria-label="Text font size"
-                disabled={!textEl}
-                value={textEl?.fontSize ?? 20}
-                onChange={(e) => onUpdateSelectedElement({fontSize: Number(e.target.value)})}
-                className="h-7 w-14 rounded border border-slate-200 bg-slate-50 px-1 text-xs tabular-nums text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              >
-                {SLIDE_FONT_SIZES.map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz}
-                  </option>
-                ))}
-              </select>
+              <div className="flex items-center">
+                <ToolBtn
+                  disabled={!textEl}
+                  onClick={() => {
+                    const nextSize = Math.max(6, Math.round(activeFontSize - 2));
+                    applyCharStyle({fontSize: nextSize}, {fontSize: nextSize});
+                  }}
+                  title="Decrease font size"
+                >
+                  <Minus className="h-3 w-3" />
+                </ToolBtn>
+                <input
+                  type="number"
+                  list="slides-font-size-presets"
+                  min={6}
+                  max={240}
+                  step={1}
+                  aria-label="Text font size"
+                  disabled={!textEl}
+                  value={Math.round(activeFontSize)}
+                  onChange={(e) => {
+                    const parsed = Number(e.target.value);
+                    if (Number.isFinite(parsed) && parsed >= 6 && parsed <= 240) {
+                      applyCharStyle({fontSize: parsed}, {fontSize: parsed});
+                    }
+                  }}
+                  className="h-7 w-13 rounded border border-slate-200 bg-slate-50 px-1 text-center font-mono text-xs tabular-nums text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                />
+                <datalist id="slides-font-size-presets">
+                  {SLIDE_FONT_SIZES.map((sz) => (
+                    <option key={sz} value={sz} />
+                  ))}
+                </datalist>
+                <ToolBtn
+                  disabled={!textEl}
+                  onClick={() => {
+                    const nextSize = Math.min(240, Math.round(activeFontSize + 2));
+                    applyCharStyle({fontSize: nextSize}, {fontSize: nextSize});
+                  }}
+                  title="Increase font size"
+                >
+                  <Plus className="h-3 w-3" />
+                </ToolBtn>
+              </div>
               <ToolBtn
                 disabled={!textEl}
-                active={Boolean(textEl?.bold)}
-                onClick={() => onUpdateSelectedElement({bold: !textEl?.bold})}
-                title="Bold"
+                active={activeBold}
+                onClick={() => applyCharStyle({bold: !activeBold}, {bold: !activeBold})}
+                title="Bold (Ctrl+B)"
               >
                 <Bold className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
                 disabled={!textEl}
-                active={Boolean(textEl?.italic)}
-                onClick={() => onUpdateSelectedElement({italic: !textEl?.italic})}
-                title="Italic"
+                active={activeItalic}
+                onClick={() => applyCharStyle({italic: !activeItalic}, {italic: !activeItalic})}
+                title="Italic (Ctrl+I)"
               >
                 <Italic className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
                 disabled={!textEl}
-                active={Boolean(textEl?.underline)}
-                onClick={() => onUpdateSelectedElement({underline: !textEl?.underline})}
-                title="Underline"
+                active={activeUnderline}
+                onClick={() =>
+                  applyCharStyle({underline: !activeUnderline}, {underline: !activeUnderline})
+                }
+                title="Underline (Ctrl+U)"
               >
                 <Underline className="h-3.5 w-3.5" />
               </ToolBtn>
               <ToolBtn
                 disabled={!textEl}
-                active={Boolean(textEl?.strikethrough)}
-                onClick={() => onUpdateSelectedElement({strikethrough: !textEl?.strikethrough})}
+                active={activeStrike}
+                onClick={() =>
+                  applyCharStyle({strike: !activeStrike}, {strikethrough: !activeStrike})
+                }
                 title="Strikethrough"
               >
                 <Strikethrough className="h-3.5 w-3.5" />
+              </ToolBtn>
+              <ToolBtn
+                disabled={!textEl}
+                active={activeSuper}
+                onClick={() =>
+                  applyCharStyle(
+                    {superscript: !activeSuper, subscript: false},
+                    {superscript: !activeSuper, subscript: false},
+                  )
+                }
+                title="Superscript"
+              >
+                <Superscript className="h-3.5 w-3.5" />
+              </ToolBtn>
+              <ToolBtn
+                disabled={!textEl}
+                active={activeSub}
+                onClick={() =>
+                  applyCharStyle(
+                    {subscript: !activeSub, superscript: false},
+                    {subscript: !activeSub, superscript: false},
+                  )
+                }
+                title="Subscript"
+              >
+                <Subscript className="h-3.5 w-3.5" />
               </ToolBtn>
               <label
                 title="Text color"
@@ -594,11 +710,70 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
                   type="color"
                   aria-label="Text color"
                   disabled={!textEl}
-                  value={textEl?.color ?? '#0F172A'}
-                  onChange={(e) => onUpdateSelectedElement({color: e.target.value})}
+                  value={activeColor}
+                  onChange={(e) =>
+                    applyCharStyle({color: e.target.value}, {color: e.target.value})
+                  }
                   className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
                 />
               </label>
+              <label
+                title="Highlight color"
+                className={`inline-flex h-7 items-center gap-0.5 rounded border border-slate-200 px-1 dark:border-slate-700 ${
+                  textEl ? 'cursor-pointer' : 'pointer-events-none opacity-45'
+                } ${activeHighlight ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/50' : ''}`}
+              >
+                <Highlighter className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                <input
+                  type="color"
+                  aria-label="Highlight color"
+                  disabled={!textEl}
+                  value={activeHighlight ?? '#FEF08A'}
+                  onChange={(e) =>
+                    applyCharStyle({highlight: e.target.value}, {highlight: e.target.value})
+                  }
+                  className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                />
+              </label>
+              {activeHighlight && textEl && (
+                <ToolBtn
+                  onClick={() => applyCharStyle({highlight: undefined}, {highlight: undefined})}
+                  title="Clear highlight"
+                >
+                  <span className="text-[11px] font-bold">×</span>
+                </ToolBtn>
+              )}
+              {onTransformTextCase && (
+                <select
+                  aria-label="Change text case"
+                  disabled={!textEl}
+                  defaultValue=""
+                  onChange={(e) => {
+                    const val = e.target.value as 'upper' | 'lower' | 'title' | '';
+                    if (val) {
+                      onTransformTextCase(val);
+                      e.target.value = '';
+                    }
+                  }}
+                  className="h-7 w-14 rounded border border-slate-200 bg-slate-50 px-1 text-[11px] text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                >
+                  <option value="" disabled>
+                    Aa
+                  </option>
+                  <option value="upper">UPPER</option>
+                  <option value="lower">lower</option>
+                  <option value="title">Title</option>
+                </select>
+              )}
+              {onClearTextFormatting && (
+                <ToolBtn
+                  disabled={!textEl}
+                  onClick={onClearTextFormatting}
+                  title="Clear all text formatting"
+                >
+                  <RemoveFormatting className="h-3.5 w-3.5" />
+                </ToolBtn>
+              )}
             </RibbonGroup>
 
             <RibbonGroup label="Paragraph">
@@ -628,27 +803,56 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               </ToolBtn>
               <ToolBtn
                 disabled={!textEl}
-                active={textEl?.listStyle === 'bullet'}
-                onClick={() =>
-                  onUpdateSelectedElement({
-                    listStyle: textEl?.listStyle === 'bullet' ? 'none' : 'bullet',
-                  })
-                }
-                title="Bullet List"
+                active={textEl?.align === 'justify'}
+                onClick={() => onUpdateSelectedElement({align: 'justify'})}
+                title="Justify"
               >
-                <List className="h-3.5 w-3.5" />
+                <AlignJustify className="h-3.5 w-3.5" />
               </ToolBtn>
+              <select
+                aria-label="List style"
+                disabled={!textEl}
+                value={textEl?.listStyle ?? 'none'}
+                onChange={(e) =>
+                  onUpdateSelectedElement({listStyle: e.target.value as SlideListStyle})
+                }
+                className="h-7 w-22 rounded border border-slate-200 bg-slate-50 px-1 text-[11px] text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value="none">No List</option>
+                <option value="bullet">• Bullet</option>
+                <option value="numbered">1. Number</option>
+                <option value="alpha">a. Alpha</option>
+                <option value="roman">i. Roman</option>
+                <option value="dash">– Dash</option>
+                <option value="custom">▸ Custom</option>
+              </select>
+              {onChangeTextIndent && (
+                <>
+                  <ToolBtn
+                    disabled={!textEl}
+                    onClick={() => onChangeTextIndent(-1)}
+                    title="Decrease list indent (Shift+Tab)"
+                  >
+                    <Outdent className="h-3.5 w-3.5" />
+                  </ToolBtn>
+                  <ToolBtn
+                    disabled={!textEl}
+                    onClick={() => onChangeTextIndent(1)}
+                    title="Increase list indent (Tab)"
+                  >
+                    <Indent className="h-3.5 w-3.5" />
+                  </ToolBtn>
+                </>
+              )}
               <ToolBtn
                 disabled={!textEl}
-                active={textEl?.listStyle === 'numbered'}
+                active={Boolean(textEl && textEl.spellCheck !== false)}
                 onClick={() =>
-                  onUpdateSelectedElement({
-                    listStyle: textEl?.listStyle === 'numbered' ? 'none' : 'numbered',
-                  })
+                  onUpdateSelectedElement({spellCheck: textEl?.spellCheck === false})
                 }
-                title="Numbered List"
+                title="Toggle browser spell-check"
               >
-                <ListOrdered className="h-3.5 w-3.5" />
+                <SpellCheck className="h-3.5 w-3.5" />
               </ToolBtn>
             </RibbonGroup>
 
@@ -716,8 +920,7 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
               </ToolBtn>
             </RibbonGroup>
 
-            {(onToggleSnap || onToggleGuides) && (
-              <RibbonGroup label="Canvas">
+              <RibbonGroup label="Canvas & Find">
                 {onToggleSnap && (
                   <ToolBtn
                     active={snapEnabled}
@@ -738,8 +941,14 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
                     <Grid className="h-3.5 w-3.5" />
                   </ToolBtn>
                 )}
+                <ToolBtn
+                  onClick={() => onOpenDialog('find-replace')}
+                  title="Find and Replace text across slides (Ctrl+F)"
+                  label="Find"
+                >
+                  <Search className="h-3.5 w-3.5 text-orange-600 dark:text-orange-400" />
+                </ToolBtn>
               </RibbonGroup>
-            )}
           </>
         )}
 

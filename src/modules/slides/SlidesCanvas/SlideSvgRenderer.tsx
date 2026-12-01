@@ -1,6 +1,12 @@
 import React from 'react';
-import {resolveImageSrc} from '../slidesMigrate';
-import {formatListDisplayText, getSlideTheme} from '../slidesPure';
+import {resolveImageSrc, sanitizeSlideLinkUrl} from '../slidesMigrate';
+import {getSlideTheme} from '../slidesPure';
+import {
+  ensureTextParagraphs,
+  formatRichListMarker,
+  paragraphsToPlainText,
+  resolveRunStyle,
+} from '../slidesRichText';
 import {
   applyTextTransform,
   buildImageCssFilter,
@@ -20,16 +26,62 @@ import {
 import type {
   SlideAspectRatio,
   SlideElement,
+  SlideElementLink,
   SlideItem,
   SlideMasterSettings,
   SlideTheme,
 } from '../slidesTypes';
 
+interface SvgRenderContext {
+  interactiveLinks?: boolean;
+  onNavigateSlide?: (slideRef: string) => void;
+}
+
+function wrapWithElementLink(
+  node: React.ReactNode,
+  link: SlideElementLink | undefined,
+  ctx: SvgRenderContext,
+  key: string,
+): React.ReactNode {
+  if (!link || !ctx.interactiveLinks) return node;
+  if (link.type === 'url') {
+    const safeUrl = sanitizeSlideLinkUrl(link.value);
+    if (!safeUrl) return node;
+    return (
+      <a
+        key={key}
+        href={safeUrl}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={(e) => e.stopPropagation()}
+        style={{cursor: 'pointer'}}
+      >
+        <title>{safeUrl}</title>
+        {node}
+      </a>
+    );
+  }
+  return (
+    <g
+      key={key}
+      onClick={(e) => {
+        e.stopPropagation();
+        ctx.onNavigateSlide?.(link.value);
+      }}
+      style={{cursor: 'pointer'}}
+    >
+      <title>{`Go to slide ${link.value}`}</title>
+      {node}
+    </g>
+  );
+}
+
 function renderSvgElement(
   el: SlideElement,
   theme: SlideTheme,
   scopeId: string,
-  assets?: Record<string, string>,
+  assets: Record<string, string> | undefined,
+  ctx: SvgRenderContext,
 ): React.ReactNode {
   if (el.hidden) return null;
 
@@ -57,7 +109,7 @@ function renderSvgElement(
   if (el.type === 'group') {
     return (
       <g key={el.id} transform={baseTransform} opacity={el.opacity ?? 1}>
-        {el.children.map((child) => renderSvgElement(child, theme, scopeId, assets))}
+        {el.children.map((child) => renderSvgElement(child, theme, scopeId, assets, ctx))}
       </g>
     );
   }
@@ -178,13 +230,12 @@ function renderSvgElement(
   }
 
   if (el.type === 'text') {
-    const display = applyTextTransform(
-      formatListDisplayText(el.text, el.listStyle),
-      el.textTransform,
-    );
+    const paragraphs = ensureTextParagraphs(el);
+    const plainText = paragraphsToPlainText(paragraphs);
     const fit = fitTextToSlideBox({
-      text: display,
-      listStyle: 'none',
+      text: plainText,
+      listStyle: el.listStyle,
+      customBullet: el.customBullet,
       width: el.width,
       height: el.height,
       fontSize: el.fontSize,
@@ -194,12 +245,12 @@ function renderSvgElement(
       italic: el.italic,
       fontFamily: el.fontFamily,
       allowAutoShrink: el.autoShrink !== false,
+      autoFitMode: el.autoFitMode,
+      columns: el.columns,
+      spaceBefore: el.spaceBefore,
+      spaceAfter: el.spaceAfter,
     });
-    const fontStack = getSlideFontCssStack(el.fontFamily);
-    const textDecoration =
-      [el.underline ? 'underline' : '', el.strikethrough ? 'line-through' : '']
-        .filter(Boolean)
-        .join(' ') || 'none';
+    const fontScale = el.fontSize > 0 ? fit.fittedFontSize / el.fontSize : 1;
     const hasBoxFill = Boolean(el.fill && el.fill !== 'transparent');
     const hasBoxBorder = Boolean(
       el.borderColor && el.borderColor !== 'transparent' && (el.borderWidth ?? 0) > 0,
@@ -211,7 +262,10 @@ function renderSvgElement(
           ? 'flex-end'
           : 'flex-start';
 
-    return (
+    const listCounters: Record<string, number> = {};
+    const columns = el.columns === 2 || el.columns === 3 ? el.columns : 1;
+
+    const textNode = (
       <g
         key={el.id}
         transform={baseTransform}
@@ -231,21 +285,16 @@ function renderSvgElement(
         )}
         <foreignObject x={0} y={0} width={el.width} height={el.height}>
           <div
+            dir={el.dir ?? 'ltr'}
             style={{
               width: '100%',
               height: '100%',
-              display: 'flex',
+              display: columns > 1 ? 'block' : 'flex',
               flexDirection: 'column',
               justifyContent,
+              columnCount: columns > 1 ? columns : undefined,
+              columnGap: columns > 1 ? '16px' : undefined,
               padding: `${el.padding ?? 4}px`,
-              fontFamily: fontStack,
-              fontSize: `${fit.fittedFontSize}px`,
-              fontWeight: el.bold ? 700 : 400,
-              fontStyle: el.italic ? 'italic' : 'normal',
-              textDecoration,
-              letterSpacing: el.letterSpacing ? `${el.letterSpacing}px` : undefined,
-              textAlign: el.align ?? 'left',
-              color: el.color,
               lineHeight: fit.fittedLineHeight,
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
@@ -253,11 +302,148 @@ function renderSvgElement(
               boxSizing: 'border-box',
             }}
           >
-            {display}
+            {paragraphs.map((para, pIdx) => {
+              const pList = para.listStyle ?? el.listStyle ?? 'none';
+              const pLevel = Math.max(0, Math.min(4, para.level ?? 0));
+              const pDir = para.dir ?? el.dir ?? 'ltr';
+              const pAlign = para.align ?? el.align ?? (pDir === 'rtl' ? 'right' : 'left');
+              const pSpaceBefore = para.spaceBefore ?? (pIdx > 0 ? (el.spaceBefore ?? 0) : 0);
+              const pSpaceAfter = para.spaceAfter ?? (el.spaceAfter ?? 0);
+              const hasList = pList !== 'none';
+              let marker = '';
+              if (hasList) {
+                const key = `${pList}:${pLevel}`;
+                listCounters[key] = (listCounters[key] ?? 0) + 1;
+                marker = formatRichListMarker(
+                  pList,
+                  listCounters[key],
+                  pLevel,
+                  para.customBullet ?? el.customBullet,
+                );
+              }
+              const indentPx = (para.indent ?? 0) + pLevel * 20;
+              return (
+                <div
+                  key={pIdx}
+                  dir={pDir}
+                  style={{
+                    textAlign: pAlign,
+                    marginTop: pSpaceBefore ? `${pSpaceBefore}px` : undefined,
+                    marginBottom: pSpaceAfter ? `${pSpaceAfter}px` : undefined,
+                    paddingLeft: pDir === 'ltr' && indentPx ? `${indentPx}px` : undefined,
+                    paddingRight: pDir === 'rtl' && indentPx ? `${indentPx}px` : undefined,
+                    minHeight: '1em',
+                  }}
+                >
+                  {marker && (
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        minWidth: '1.25em',
+                        fontFamily: getSlideFontCssStack(el.fontFamily),
+                        fontSize: `${fit.fittedFontSize}px`,
+                        color: el.color,
+                      }}
+                    >
+                      {marker}{' '}
+                    </span>
+                  )}
+                  {para.runs.map((run, rIdx) => {
+                    const resolved = resolveRunStyle(run, el);
+                    const effSize =
+                      resolved.fontSize *
+                      fontScale *
+                      (resolved.superscript || resolved.subscript ? 0.68 : 1);
+                    const textDecoration =
+                      [
+                        resolved.underline || resolved.link ? 'underline' : '',
+                        resolved.strike ? 'line-through' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ') || 'none';
+                    const runStyle: React.CSSProperties = {
+                      fontFamily: getSlideFontCssStack(resolved.fontFamily),
+                      fontSize: `${effSize}px`,
+                      fontWeight: resolved.bold ? 700 : 400,
+                      fontStyle: resolved.italic ? 'italic' : 'normal',
+                      textDecoration,
+                      color: resolved.color,
+                      backgroundColor: resolved.highlight || undefined,
+                      letterSpacing: resolved.letterSpacing
+                        ? `${resolved.letterSpacing * fontScale}px`
+                        : undefined,
+                      verticalAlign: resolved.superscript
+                        ? 'super'
+                        : resolved.subscript
+                          ? 'sub'
+                          : 'baseline',
+                    };
+                    const content = applyTextTransform(run.text, el.textTransform);
+                    const activeLink = resolved.link;
+                    if (activeLink) {
+                      const titleText =
+                        activeLink.type === 'url'
+                          ? sanitizeSlideLinkUrl(activeLink.value) || activeLink.value
+                          : `Go to slide ${activeLink.value}`;
+                      if (ctx.interactiveLinks && activeLink.type === 'url') {
+                        const safeHref = sanitizeSlideLinkUrl(activeLink.value);
+                        if (safeHref) {
+                          return (
+                            <a
+                              key={rIdx}
+                              href={safeHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title={safeHref}
+                              onClick={(e) => e.stopPropagation()}
+                              style={{...runStyle, cursor: 'pointer'}}
+                            >
+                              {content}
+                            </a>
+                          );
+                        }
+                      }
+                      if (ctx.interactiveLinks && activeLink.type === 'slide') {
+                        return (
+                          <span
+                            key={rIdx}
+                            role="link"
+                            tabIndex={0}
+                            title={titleText}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              ctx.onNavigateSlide?.(activeLink.value);
+                            }}
+                            style={{...runStyle, cursor: 'pointer'}}
+                          >
+                            {content}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span key={rIdx} title={titleText} style={runStyle}>
+                          {content}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span key={rIdx} style={runStyle}>
+                        {content}
+                      </span>
+                    );
+                  })}
+                </div>
+              );
+            })}
           </div>
         </foreignObject>
       </g>
     );
+
+    const hasRunLinks = paragraphs.some((p) => p.runs.some((r) => Boolean(r.link)));
+    return !hasRunLinks && el.link
+      ? wrapWithElementLink(textNode, el.link, ctx, `lnk-${el.id}`)
+      : textNode;
   }
 
   if (el.type === 'image') {
@@ -490,8 +676,21 @@ export const SlideSvgRenderer: React.FC<{
   master: SlideMasterSettings;
   assets?: Record<string, string>;
   className?: string;
+  interactiveLinks?: boolean;
+  onNavigateSlide?: (slideRef: string) => void;
 }> = React.memo(
-  ({slide, slideIndex, slideCount, themeId, aspectRatio = '16:9', master, assets, className}) => {
+  ({
+    slide,
+    slideIndex,
+    slideCount,
+    themeId,
+    aspectRatio = '16:9',
+    master,
+    assets,
+    className,
+    interactiveLinks = false,
+    onNavigateSlide,
+  }) => {
     const theme = getSlideTheme(themeId);
     const dims = getSlideDimensions(aspectRatio);
     const slideW = dims.width;
@@ -507,6 +706,7 @@ export const SlideSvgRenderer: React.FC<{
           assets,
         )
       : '';
+    const renderCtx: SvgRenderContext = {interactiveLinks, onNavigateSlide};
 
     return (
       <svg
@@ -552,7 +752,13 @@ export const SlideSvgRenderer: React.FC<{
 
         {master.showAccentBar && <rect width={slideW} height={6} fill={theme.primary} />}
 
-        {slide.elements.map((el) => renderSvgElement(el, theme, scopeId, assets))}
+        {slide.elements.map((el) => {
+          const rendered = renderSvgElement(el, theme, scopeId, assets, renderCtx);
+          if (el.type !== 'text' && el.link && interactiveLinks) {
+            return wrapWithElementLink(rendered, el.link, renderCtx, `el-lnk-${el.id}`);
+          }
+          return rendered;
+        })}
 
         {master.footerText.trim() && (
           <text x={42} y={slideH - 16} fontSize={11} fill={theme.mutedColor}>

@@ -63,6 +63,20 @@ export const WorkspaceView: React.FC = () => {
     ? tabs.find((t) => t.fileId === exitConfirmFileId) ?? null
     : null;
 
+  // Reflect unsaved changes in browser document title while active tab is dirty
+  useEffect(() => {
+    if (!activeTab) return;
+    const prevTitle = document.title;
+    if (activeTab.dirty) {
+      document.title = `Unsaved changes · ${activeTab.name} — eSZ OFFICE`;
+    } else {
+      document.title = `${activeTab.name} — eSZ OFFICE`;
+    }
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [activeTab]);
+
   const handleEnterEdit = useCallback(
     (fileId: string) => {
       setTabMode(fileId, 'edit');
@@ -81,6 +95,12 @@ export const WorkspaceView: React.FC = () => {
         } finally {
           setSavingExit(false);
         }
+      }
+      // Keep edit mode active if save failed, was blocked, or opened a password prompt
+      const after = useWorkspaceStore.getState().tabs.find((t) => t.fileId === fileId);
+      if (after && after.dirty) {
+        setExitConfirmFileId(null);
+        return;
       }
       setTabMode(fileId, 'view');
       setExitConfirmFileId(null);
@@ -275,6 +295,7 @@ export const WorkspaceView: React.FC = () => {
                   type="button"
                   role="tab"
                   aria-selected={active}
+                  title={tab.dirty ? `${tab.name} — Unsaved changes` : tab.name}
                   onClick={() => setActiveTab(tab.fileId)}
                   className="flex min-w-0 flex-1 items-center gap-2 text-left"
                 >
@@ -283,6 +304,14 @@ export const WorkspaceView: React.FC = () => {
                     {tab.name}
                     {tab.dirty ? ' *' : ''}
                   </span>
+                  {tab.dirty && (
+                    <span
+                      data-testid="tab-unsaved-indicator"
+                      className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                    >
+                      Unsaved changes
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"

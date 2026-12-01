@@ -88,6 +88,7 @@ export const PdfOptimizeAndAuditModal: React.FC<PdfOptimizeAndAuditModalProps> =
     open,
     busy: optBusy || fixBusy,
     onClose,
+    jobLabel: 'PDF optimization',
   });
 
   useEffect(() => {

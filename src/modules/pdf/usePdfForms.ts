@@ -34,7 +34,7 @@ export interface UsePdfFormsOptions {
   fileName: string;
   currentPage: number;
   isEditing: boolean;
-  onApplyBytes: (nextBytes: Uint8Array, summary: string) => void;
+  onApplyBytes: (nextBytes: Uint8Array, summary: string) => void | Promise<boolean | void>;
   onJumpToPage: (page: number) => void;
   onOpenSignatureModal: (targetFieldId?: string) => void;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning' | 'error') => void;
@@ -278,12 +278,14 @@ export function usePdfForms({
           flatten,
           deletedFieldNames,
         });
-        setDeletedFieldNames([]);
-        setFormDirty(false);
-        onApplyBytes(
+        const applied = await onApplyBytes(
           nextBytes,
           flatten ? 'Saved and flattened PDF form permanently' : 'Saved PDF form fields',
         );
+        if (applied !== false) {
+          setDeletedFieldNames([]);
+          setFormDirty(false);
+        }
       } catch (err) {
         onToast(
           err instanceof Error ? err.message : 'Failed to save PDF form fields.',
