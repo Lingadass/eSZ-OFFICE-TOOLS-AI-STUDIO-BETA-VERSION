@@ -43,6 +43,7 @@ export type SlidesCommandId =
   | 'slides.dialog.templates'
   | 'slides.dialog.outline'
   | 'slides.dialog.master'
+  | 'slides.dialog.fonts'
   | 'slides.dialog.export'
   | 'slides.action.save'
   | 'slides.action.replay-coach';
@@ -96,6 +97,7 @@ export const SLIDES_COMMAND_ACTIONS: readonly SlidesCommandAction[] = [
   {id: 'slides.dialog.templates', label: 'Slides: Browse Presentation Templates', category: 'Insert', keywords: ['template', 'starter', 'deck'], requiresEdit: true},
   {id: 'slides.dialog.outline', label: 'Slides: Generate Slides from Outline', category: 'Insert', keywords: ['outline', 'markdown', 'generate'], requiresEdit: true},
   {id: 'slides.dialog.master', label: 'Slides: Configure Slide Master', category: 'Slides', keywords: ['master', 'footer', 'slide numbers'], requiresEdit: true},
+  {id: 'slides.dialog.fonts', label: 'Slides: Manage & Replace Fonts', category: 'Slides', keywords: ['font', 'fonts', 'typography', 'replace font', 'custom font', 'ttf', 'woff2'], requiresEdit: true},
   {id: 'slides.dialog.export', label: 'Slides: Export Presentation (PPTX / PDF / PNG)', category: 'Save & Help', keywords: ['export', 'download', 'pptx', 'pdf', 'png']},
   {id: 'slides.action.save', label: 'Slides: Save Presentation Locally', category: 'Save & Help', keywords: ['save', 'commit'], shortcut: 'Ctrl+S', requiresEdit: true},
   {id: 'slides.action.replay-coach', label: 'Slides: Replay Editor Tips & Shortcuts Guide', category: 'Save & Help', keywords: ['tips', 'coach', 'tour', 'help', 'shortcuts']},

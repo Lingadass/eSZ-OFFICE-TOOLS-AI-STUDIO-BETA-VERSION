@@ -45,12 +45,14 @@ import type {
   SlidesExportFidelityReport,
   SlidesFormatStyle,
 } from './slidesTypes';
+import type {StoredCustomFont} from './slidesCustomFonts';
 import type {SlidesSaveErrorState} from './useSlidesFileIO';
 import {useSlidesStore} from './useSlidesStore';
 
 const SlidesPresenter = lazy(() => import('./SlidesPresenter'));
 const SlidesDialogs = lazy(() => import('./SlidesDialogs'));
 const SlidesFindReplaceDialog = lazy(() => import('./SlidesFindReplaceDialog'));
+const SlidesFontsDialog = lazy(() => import('./SlidesFontsDialog'));
 const SlidesSorterView = lazy(() => import('./SlidesSorterView'));
 const SlidesOutlineView = lazy(() => import('./SlidesOutlineView'));
 
@@ -67,6 +69,21 @@ export interface SlidesRichTextControls {
   onSelectMatch: (match: DeckTextMatch) => void;
   onReplaceMatch: (match: DeckTextMatch, replacement: string) => void;
   onReplaceAll: (query: string, replacement: string, opts: DeckSearchOptions) => number;
+}
+
+export interface SlidesFontControls {
+  deckFonts: string[];
+  recentFonts: string[];
+  customFonts: StoredCustomFont[];
+  customFontFamilies: string[];
+  onRecordRecentFont: (family: string) => void;
+  onReplaceDeckFont: (fromFont: string, toFont: string) => number;
+  onUploadCustomFont: (
+    fileName: string,
+    bytes: Uint8Array,
+    familyOverride?: string,
+  ) => Promise<{ok: boolean; error?: string; family?: string}>;
+  onDeleteCustomFont: (id: string) => Promise<void>;
 }
 
 export interface SlidesShellProps {
@@ -99,6 +116,7 @@ export interface SlidesShellProps {
   hiddenSlideCount: number;
   ribbonTab: SlideRibbonTab;
   richText: SlidesRichTextControls;
+  fontControls: SlidesFontControls;
   selectionRect: SelectionScreenRect | null;
   contextMenu: SlidesContextMenuState | null;
   contextMenuItems: SlidesContextMenuItem[];
@@ -198,6 +216,7 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
     hiddenSlideCount,
     ribbonTab,
     richText,
+    fontControls,
     selectionRect,
     contextMenu,
     contextMenuItems,
@@ -216,7 +235,8 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
 
   const store = useSlidesStore.getState;
   const isEditingText = Boolean(richText.editingTextId);
-  const nonFindDialog = openDialog === 'find-replace' ? null : openDialog;
+  const nonFindDialog =
+    openDialog === 'find-replace' || openDialog === 'fonts' ? null : openDialog;
 
   const openInspectorProperties = () => {
     const s = store();
@@ -272,6 +292,9 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
           selectedCount={selectedElements.length}
           editingText={isEditingText}
           richFormat={richText.activeFormat}
+          deckFonts={fontControls.deckFonts}
+          recentFonts={fontControls.recentFonts}
+          customFonts={fontControls.customFontFamilies}
           viewMode={viewMode}
           snapEnabled={snapEnabled}
           showGuides={showGuides}
@@ -280,6 +303,7 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
           onToggleSnap={() => store().toggleSnap(fileId)}
           onToggleGuides={() => store().toggleGuides(fileId)}
           onToggleFormatPainter={props.onToggleFormatPainter}
+          onRecordRecentFont={fontControls.onRecordRecentFont}
           onFormatTextRange={richText.onFormatRange}
           onClearTextFormatting={richText.onClearFormatting}
           onTransformTextCase={richText.onTransformCase}
@@ -608,9 +632,14 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
                 readOnly={!isEditing}
                 editingText={isEditingText}
                 richSelection={richText.selection}
+                deckFonts={fontControls.deckFonts}
+                recentFonts={fontControls.recentFonts}
+                customFonts={fontControls.customFontFamilies}
                 onFormatTextRange={richText.onFormatRange}
                 onClearTextFormatting={richText.onClearFormatting}
                 onChangeTextIndent={richText.onChangeIndent}
+                onRecordRecentFont={fontControls.onRecordRecentFont}
+                onOpenFontsDialog={() => props.onOpenDialog('fonts')}
                 onSelectElements={(ids) => store().setSelection(fileId, ids)}
                 onToggleSelectElement={(id) => store().toggleSelection(fileId, id)}
                 onUpdateElement={props.onUpdateSingleElement}
@@ -782,6 +811,21 @@ export const SlidesShell: React.FC<SlidesShellProps> = (props) => {
             onSelectMatch={richText.onSelectMatch}
             onReplaceMatch={richText.onReplaceMatch}
             onReplaceAll={richText.onReplaceAll}
+          />
+        </Suspense>
+      )}
+
+      {openDialog === 'fonts' && (
+        <Suspense fallback={null}>
+          <SlidesFontsDialog
+            open
+            deck={deck}
+            customFonts={fontControls.customFonts}
+            readOnly={!isEditing}
+            onClose={props.onCloseDialog}
+            onReplaceDeckFont={fontControls.onReplaceDeckFont}
+            onUploadCustomFont={fontControls.onUploadCustomFont}
+            onDeleteCustomFont={fontControls.onDeleteCustomFont}
           />
         </Suspense>
       )}

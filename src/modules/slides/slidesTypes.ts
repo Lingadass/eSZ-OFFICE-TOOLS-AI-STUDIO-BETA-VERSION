@@ -394,7 +394,8 @@ export type SlideDialogKind =
   | 'export'
   | 'master'
   | 'fidelity-report'
-  | 'find-replace';
+  | 'find-replace'
+  | 'fonts';
 
 export interface SlidesExportFidelityIssue {
   slideIndex: number;
@@ -414,12 +415,23 @@ export interface SlidesExportFidelityReport {
 }
 
 export const SLIDE_FONT_FAMILIES = [
+  'Calibri',
+  'Arial',
+  'Cambria',
+  'Times New Roman',
+  'Courier New',
+  'Carlito',
+  'Caladea',
+  'Liberation Sans',
+  'Liberation Serif',
+  'Liberation Mono',
   'Plus Jakarta Sans',
   'DM Sans',
   'Georgia',
   'Trebuchet MS',
   'Verdana',
-  'Courier New',
+  'Tahoma',
+  'Segoe UI',
 ];
 
 export const SLIDE_FONT_SIZES = [12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64];

@@ -1,3 +1,4 @@
+import {resolveSlideFontStack} from './slidesFonts';
 import {
   SLIDE_HEIGHT,
   SLIDE_INCH_H,
@@ -157,60 +158,16 @@ export function resolveImportedFontName(
   return trimmed;
 }
 
-function quoteCssFont(name: string): string {
-  const clean = name.trim();
-  if (!clean) return '';
-  const generics = new Set([
-    'sans-serif',
-    'serif',
-    'monospace',
-    'system-ui',
-    '-apple-system',
-    'ui-monospace',
-    'ui-serif',
-    'ui-sans-serif',
-  ]);
-  if (generics.has(clean.toLowerCase())) return clean;
-  if (/[\s]/.test(clean) && !clean.startsWith("'") && !clean.startsWith('"')) {
-    return `'${clean}'`;
-  }
-  return clean;
-}
-
 /**
- * Builds a metric-graceful CSS / Canvas font fallback stack so imported Office or
- * proprietary fonts always render cleanly on every platform without missing glyphs
- * or jarring default-serif substitution.
+ * Builds an offline-safe, metric-compatible CSS / Canvas font fallback stack so Office
+ * (Calibri, Arial, Cambria, Times New Roman, Courier New) and custom fonts render with
+ * consistent metrics across Linux, Android, macOS, and Windows.
  */
-export function getSlideFontCssStack(fontFamily: string | undefined): string {
-  const primary = cleanFontName(fontFamily) || 'DM Sans';
-  const category = classifyFontCategory(primary);
-
-  const fallbacks =
-    category === 'mono'
-      ? ['Consolas', 'Courier New', 'ui-monospace', 'Menlo', 'monospace']
-      : category === 'serif'
-        ? ['Georgia', 'Cambria', 'Times New Roman', 'serif']
-        : [
-            'DM Sans',
-            'Plus Jakarta Sans',
-            'Segoe UI',
-            'Arial',
-            'Helvetica',
-            'system-ui',
-            '-apple-system',
-            'sans-serif',
-          ];
-
-  const seen = new Set<string>();
-  const stack: string[] = [];
-  for (const entry of [primary, ...fallbacks]) {
-    const key = entry.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    stack.push(quoteCssFont(entry));
-  }
-  return stack.join(', ');
+export function getSlideFontCssStack(
+  fontFamily: string | undefined,
+  customFamilies?: readonly string[],
+): string {
+  return resolveSlideFontStack(fontFamily, customFamilies);
 }
 
 export function formatSlideTextForFit(

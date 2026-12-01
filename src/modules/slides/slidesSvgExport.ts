@@ -1,3 +1,4 @@
+import {resolveSlideFontStack} from './slidesFonts';
 import {flattenSlideElementsForExport, resolveImageSrc} from './slidesMigrate';
 import {getSlideTheme} from './slidesPure';
 import {layoutRichTextElement, paragraphsToPlainText} from './slidesRichText';
@@ -88,9 +89,10 @@ function renderElementSvg(
     }
 
     const labelY = el.shapeKind === 'callout' ? el.height * 0.38 : el.height / 2;
+    const labelFontStack = escXml(resolveSlideFontStack(theme.headingFont));
     const labelXml =
       el.label && !lineLike
-        ? `<text x="${el.width / 2}" y="${labelY + (el.labelFontSize ?? 15) * 0.34}" text-anchor="middle" font-size="${el.labelFontSize ?? 15}" font-weight="${el.labelBold === false ? 400 : 700}" font-family="Plus Jakarta Sans, sans-serif" fill="${safeCssColor(el.labelColor, '#FFFFFF')}">${escXml(el.label)}</text>`
+        ? `<text x="${el.width / 2}" y="${labelY + (el.labelFontSize ?? 15) * 0.34}" text-anchor="middle" font-size="${el.labelFontSize ?? 15}" font-weight="${el.labelBold === false ? 400 : 700}" font-family="${labelFontStack}" fill="${safeCssColor(el.labelColor, '#FFFFFF')}">${escXml(el.label)}</text>`
         : '';
 
     return `<g transform="${transform}" opacity="${opacity}"${filterAttr}>${shadowDef}${gradDef}${geom}${labelXml}</g>`;
@@ -186,12 +188,13 @@ function renderElementSvg(
     const cCount = Math.max(1, el.rows[0]?.length ?? 1);
     const rh = el.height / rCount;
     const cw = el.width / cCount;
+    const tableFontStack = escXml(resolveSlideFontStack(theme.bodyFont));
     const cells = el.rows
       .map((row, rIdx) =>
         row
           .map(
             (cell, cIdx) =>
-              `<g transform="translate(${cIdx * cw}, ${rIdx * rh})"><rect width="${cw}" height="${rh}" fill="${safeCssColor(rIdx === 0 ? el.headerBg : el.cellBg, '#FFFFFF')}" stroke="${safeCssColor(el.borderColor, '#CBD5E1')}" stroke-width="1"/><text x="8" y="${rh / 2 + 4}" font-size="${Math.min(14, el.fontSize)}" font-weight="${rIdx === 0 ? 700 : 400}" fill="${safeCssColor(rIdx === 0 ? el.headerColor : el.cellColor, '#0F172A')}">${escXml(cell)}</text></g>`,
+              `<g transform="translate(${cIdx * cw}, ${rIdx * rh})"><rect width="${cw}" height="${rh}" fill="${safeCssColor(rIdx === 0 ? el.headerBg : el.cellBg, '#FFFFFF')}" stroke="${safeCssColor(el.borderColor, '#CBD5E1')}" stroke-width="1"/><text x="8" y="${rh / 2 + 4}" font-family="${tableFontStack}" font-size="${Math.min(14, el.fontSize)}" font-weight="${rIdx === 0 ? 700 : 400}" fill="${safeCssColor(rIdx === 0 ? el.headerColor : el.cellColor, '#0F172A')}">${escXml(cell)}</text></g>`,
           )
           .join(''),
       )
@@ -256,11 +259,12 @@ export function slideToSvgString(
     includeHidden: includeHiddenElements,
   });
   const body = flatEls.map((el) => renderElementSvg(el, theme, scopeId, deck.assets)).join('');
+  const footerFontStack = escXml(resolveSlideFontStack(theme.bodyFont));
   const footer = deck.master.footerText.trim()
-    ? `<text x="42" y="${dims.height - 16}" font-size="11" fill="${safeCssColor(theme.mutedColor, '#64748B')}">${escXml(deck.master.footerText)}</text>`
+    ? `<text x="42" y="${dims.height - 16}" font-family="${footerFontStack}" font-size="11" fill="${safeCssColor(theme.mutedColor, '#64748B')}">${escXml(deck.master.footerText)}</text>`
     : '';
   const slideNum = deck.master.showSlideNumbers
-    ? `<text x="${dims.width - 42}" y="${dims.height - 16}" text-anchor="end" font-size="11" fill="${safeCssColor(theme.mutedColor, '#64748B')}">${slideIndex + 1} / ${slideCount}</text>`
+    ? `<text x="${dims.width - 42}" y="${dims.height - 16}" text-anchor="end" font-family="${footerFontStack}" font-size="11" fill="${safeCssColor(theme.mutedColor, '#64748B')}">${slideIndex + 1} / ${slideCount}</text>`
     : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${dims.width} ${dims.height}" width="${dims.width}" height="${dims.height}">${bgDef}<rect width="${dims.width}" height="${dims.height}" fill="${bgFill}"/>${accentBar}${body}${footer}${slideNum}</svg>`;

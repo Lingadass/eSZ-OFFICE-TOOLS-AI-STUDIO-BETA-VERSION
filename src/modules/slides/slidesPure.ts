@@ -21,6 +21,7 @@ import {
   paragraphsToPlainText,
   resolveRunStyle,
 } from './slidesRichText';
+import {cleanSlideFontName, type CustomFontPdfPayload} from './slidesFonts';
 import {sanitizeSlideLinkUrl} from './slidesMigrate';
 import {
   CURRENT_SLIDES_SCHEMA_VERSION,
@@ -996,6 +997,7 @@ function flattenElementsForExportInternal(
 export interface DeckExportOptions {
   includeHiddenSlides?: boolean;
   includeHiddenElements?: boolean;
+  customFonts?: CustomFontPdfPayload[];
 }
 
 /**
@@ -2194,11 +2196,92 @@ export async function deckToPdfBytes(
   const slideW = dims.width;
   const slideH = dims.height;
 
-  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
-  const fontItalic = await pdf.embedFont(StandardFonts.HelveticaOblique);
-  const fontBoldItalic = await pdf.embedFont(StandardFonts.HelveticaBoldOblique);
   const theme = getSlideTheme(deck.themeId);
+
+  // Lazily load PdfFontManager (which registers @pdf-lib/fontkit & embeds bundled SIL OFL TTFs)
+  type PdfFontType = Awaited<ReturnType<typeof pdf.embedFont>>;
+  type PdfFontManagerType = InstanceType<(typeof import('../docs/pdfFonts'))['PdfFontManager']>;
+  let fontManager: PdfFontManagerType | null = null;
+  try {
+    const {PdfFontManager} = await import('../docs/pdfFonts');
+    fontManager = new PdfFontManager(pdf, theme.bodyFont || 'Carlito');
+  } catch {
+    fontManager = null;
+  }
+
+  const customFontMap = new Map<string, CustomFontPdfPayload>();
+  for (const cf of options?.customFonts ?? []) {
+    const key = cleanSlideFontName(cf.family).toLowerCase();
+    if (key && cf.bytes && cf.bytes.byteLength > 0) {
+      customFontMap.set(key, cf);
+    }
+  }
+  const customEmbeddedCache = new Map<string, PdfFontType | null>();
+  const stdFallbackCache = new Map<string, PdfFontType>();
+
+  const getStdFallbackFont = async (bold: boolean, italic: boolean): Promise<PdfFontType> => {
+    const key = `${bold ? 'b' : 'r'}:${italic ? 'i' : 'n'}`;
+    const hit = stdFallbackCache.get(key);
+    if (hit) return hit;
+    const stdName =
+      bold && italic
+        ? StandardFonts.HelveticaBoldOblique
+        : bold
+          ? StandardFonts.HelveticaBold
+          : italic
+            ? StandardFonts.HelveticaOblique
+            : StandardFonts.Helvetica;
+    const embedded = await pdf.embedFont(stdName);
+    stdFallbackCache.set(key, embedded);
+    return embedded;
+  };
+
+  const resolvePdfFont = async (
+    fontFamily: string | undefined,
+    bold = false,
+    italic = false,
+  ): Promise<PdfFontType> => {
+    const cleanKey = cleanSlideFontName(fontFamily).toLowerCase();
+    const customSpec = cleanKey ? customFontMap.get(cleanKey) : undefined;
+    if (customSpec && fontManager) {
+      if (customEmbeddedCache.has(cleanKey)) {
+        const cachedCustom = customEmbeddedCache.get(cleanKey);
+        if (cachedCustom) return cachedCustom;
+      } else {
+        try {
+          // TrueType (.ttf) and OpenType (.otf) embed directly via @pdf-lib/fontkit;
+          // WOFF2 custom fonts render on-canvas/SVG via FontFace and fall back to bundled TTF in PDF.
+          if (customSpec.format === 'ttf' || customSpec.format === 'otf') {
+            const embeddedCustom = await pdf.embedFont(customSpec.bytes, {subset: true});
+            customEmbeddedCache.set(cleanKey, embeddedCustom);
+            return embeddedCustom;
+          }
+          customEmbeddedCache.set(cleanKey, null);
+        } catch {
+          customEmbeddedCache.set(cleanKey, null);
+        }
+      }
+    }
+
+    if (fontManager) {
+      try {
+        return await fontManager.getFont(fontFamily || theme.bodyFont, bold, italic);
+      } catch {
+        // Fall through to StandardFonts if font file unavailable
+      }
+    }
+    return getStdFallbackFont(bold, italic);
+  };
+
+  const sanitizeForEmbeddedFont = (raw: string, font: PdfFontType): string => {
+    if (fontManager) {
+      return fontManager.sanitizeTextForFont(raw, font);
+    }
+    return sanitizePdfText(raw);
+  };
+
+  const fontRegular = await resolvePdfFont(theme.bodyFont, false, false);
+  const fontBold = await resolvePdfFont(theme.headingFont || theme.bodyFont, true, false);
 
   const includeHiddenSlides = options?.includeHiddenSlides ?? true;
   const includeHiddenElements = options?.includeHiddenElements ?? false;
@@ -2365,12 +2448,13 @@ export async function deckToPdfBytes(
           }
         }
         if (el.label && !isLineLikeShape(el.shapeKind)) {
-          const safe = sanitizePdfText(el.label);
+          const lblFont = el.labelBold === false ? fontRegular : fontBold;
+          const safe = sanitizeForEmbeddedFont(el.label, lblFont);
           page.drawText(safe, {
             x: el.x + 12,
             y: pdfY + el.height / 2 - 6,
             size: Math.min(20, Math.max(10, el.labelFontSize ?? 13)),
-            font: el.labelBold === false ? fontRegular : fontBold,
+            font: lblFont,
             color: hexToPdfRgb(el.labelColor || '#FFFFFF'),
             opacity: elOpacity,
           });
@@ -2426,16 +2510,13 @@ export async function deckToPdfBytes(
               opacity: elOpacity,
             });
           }
-          const safeSeg = sanitizePdfText(seg.text);
+          const segFont = await resolvePdfFont(
+            seg.fontFamily || el.fontFamily,
+            seg.bold,
+            seg.italic,
+          );
+          const safeSeg = sanitizeForEmbeddedFont(seg.text, segFont);
           if (safeSeg.length > 0) {
-            const segFont =
-              seg.bold && seg.italic
-                ? fontBoldItalic
-                : seg.bold
-                  ? fontBold
-                  : seg.italic
-                    ? fontItalic
-                    : fontRegular;
             page.drawText(safeSeg, {
               x: el.x + seg.x,
               y: segPdfY,
@@ -2482,12 +2563,13 @@ export async function deckToPdfBytes(
               borderColor: hexToPdfRgb(el.borderColor),
               borderWidth: 0.75,
             });
-            const safe = sanitizePdfText(cell).slice(0, 32);
+            const cellFont = rIdx === 0 ? fontBold : fontRegular;
+            const safe = sanitizeForEmbeddedFont(cell, cellFont).slice(0, 32);
             page.drawText(safe, {
               x: cx + 8,
               y: cy + rowH / 2 - 5,
               size: Math.min(13, el.fontSize),
-              font: rIdx === 0 ? fontBold : fontRegular,
+              font: cellFont,
               color: hexToPdfRgb(rIdx === 0 ? el.headerColor : el.cellColor),
             });
           });
@@ -2502,7 +2584,7 @@ export async function deckToPdfBytes(
           borderColor: hexToPdfRgb('#CBD5E1'),
           borderWidth: 1,
         });
-        page.drawText(sanitizePdfText(el.title || 'Chart'), {
+        page.drawText(sanitizeForEmbeddedFont(el.title || 'Chart', fontBold), {
           x: el.x + 14,
           y: slideH - el.y - 22,
           size: 13,
@@ -2524,13 +2606,16 @@ export async function deckToPdfBytes(
             height: bh,
             color: hexToPdfRgb(el.colors[idx % el.colors.length] || theme.primary),
           });
-          page.drawText(sanitizePdfText(el.labels[idx] || `${idx + 1}`).slice(0, 10), {
-            x: bx,
-            y: pdfY + 12,
-            size: 9,
-            font: fontRegular,
-            color: hexToPdfRgb('#475569'),
-          });
+          page.drawText(
+            sanitizeForEmbeddedFont(el.labels[idx] || `${idx + 1}`, fontRegular).slice(0, 10),
+            {
+              x: bx,
+              y: pdfY + 12,
+              size: 9,
+              font: fontRegular,
+              color: hexToPdfRgb('#475569'),
+            },
+          );
         });
       } else if (el.type === 'image') {
         const resolvedSrc = resolveDeckImageSource(el, deck.assets);
@@ -2558,7 +2643,7 @@ export async function deckToPdfBytes(
     }
 
     if (deck.master.footerText.trim()) {
-      page.drawText(sanitizePdfText(deck.master.footerText), {
+      page.drawText(sanitizeForEmbeddedFont(deck.master.footerText, fontRegular), {
         x: 42,
         y: 16,
         size: 10,

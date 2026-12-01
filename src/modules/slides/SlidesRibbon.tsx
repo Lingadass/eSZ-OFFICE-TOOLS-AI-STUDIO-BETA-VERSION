@@ -52,6 +52,7 @@ import {
   Ungroup,
   Wand2,
 } from 'lucide-react';
+import {SlidesFontPicker} from './SlidesFontPicker';
 import {SLIDE_THEMES} from './slidesPure';
 import type {RunStylePatch} from './slidesRichText';
 import {
@@ -62,7 +63,6 @@ import {
   type ShapeCategory,
 } from './slidesShapes';
 import {
-  SLIDE_FONT_FAMILIES,
   SLIDE_FONT_SIZES,
   type ShapeKind,
   type SlideAspectRatio,
@@ -92,6 +92,9 @@ interface SlidesRibbonProps {
   selectedCount?: number;
   editingText?: boolean;
   richFormat?: RunStylePatch | null;
+  deckFonts?: readonly string[];
+  recentFonts?: readonly string[];
+  customFonts?: readonly string[];
   viewMode?: SlideViewMode;
   snapEnabled?: boolean;
   showGuides?: boolean;
@@ -100,6 +103,7 @@ interface SlidesRibbonProps {
   onToggleSnap?: () => void;
   onToggleGuides?: () => void;
   onToggleFormatPainter?: () => void;
+  onRecordRecentFont?: (family: string) => void;
   onFormatTextRange?: (patch: RunStylePatch) => void;
   onClearTextFormatting?: () => void;
   onTransformTextCase?: (mode: 'upper' | 'lower' | 'title') => void;
@@ -213,6 +217,9 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   selectedCount = selectedElement ? 1 : 0,
   editingText = false,
   richFormat = null,
+  deckFonts = [],
+  recentFonts = [],
+  customFonts = [],
   viewMode = 'normal',
   snapEnabled = true,
   showGuides = true,
@@ -221,6 +228,7 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
   onToggleSnap,
   onToggleGuides,
   onToggleFormatPainter,
+  onRecordRecentFont,
   onFormatTextRange,
   onClearTextFormatting,
   onTransformTextCase,
@@ -396,11 +404,6 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
       onUpdateSelectedElement(fallbackPatch);
     }
   };
-
-  const fontOptions =
-    activeFontFamily && !SLIDE_FONT_FAMILIES.includes(activeFontFamily)
-      ? [activeFontFamily, ...SLIDE_FONT_FAMILIES]
-      : SLIDE_FONT_FAMILIES;
 
   return (
     <div
@@ -578,21 +581,20 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
             </RibbonGroup>
 
             <RibbonGroup label="Font">
-              <select
-                aria-label="Text font family"
-                disabled={!textEl}
+              <SlidesFontPicker
                 value={activeFontFamily}
-                onChange={(e) =>
-                  applyCharStyle({fontFamily: e.target.value}, {fontFamily: e.target.value})
-                }
-                className="h-7 w-28 rounded border border-slate-200 bg-slate-50 px-1.5 text-xs text-slate-800 disabled:opacity-45 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-              >
-                {fontOptions.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+                disabled={!textEl}
+                deckFonts={deckFonts}
+                recentFonts={recentFonts}
+                customFonts={customFonts}
+                widthClass="w-32"
+                ariaLabel="Text font family"
+                onChange={(family) => {
+                  onRecordRecentFont?.(family);
+                  applyCharStyle({fontFamily: family}, {fontFamily: family});
+                }}
+                onOpenFontsDialog={() => onOpenDialog('fonts')}
+              />
               <div className="flex items-center">
                 <ToolBtn
                   disabled={!textEl}
@@ -1138,6 +1140,13 @@ export const SlidesRibbon: React.FC<SlidesRibbonProps> = ({
                 label="Slide Master"
               >
                 <LayoutTemplate className="h-3.5 w-3.5" />
+              </ToolBtn>
+              <ToolBtn
+                onClick={() => onOpenDialog('fonts')}
+                title="Audit deck fonts, replace fonts globally, or import local custom fonts"
+                label="Fonts"
+              >
+                <Type className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
               </ToolBtn>
               <ToolBtn
                 onClick={() => onOpenDialog('templates')}

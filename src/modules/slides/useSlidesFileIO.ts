@@ -3,6 +3,7 @@ import {saveBlobToDevice} from '../../core/file-io/fileSystemAccess';
 import {getDocMeta, loadFileBlob} from '../../core/storage/fileRepository';
 import {useWorkspaceStore} from '../../core/workspace/useWorkspaceStore';
 import type {SlidesCanvasHandle} from './SlidesCanvas';
+import type {StoredCustomFont} from './slidesCustomFonts';
 import {migrateDeck} from './slidesMigrate';
 import {
   buildDeckPreviewText,
@@ -31,6 +32,7 @@ export interface UseSlidesFileIOParams {
   discardNonce?: number;
   activeSlideIndex: number;
   canvasRef: RefObject<SlidesCanvasHandle | null>;
+  customFonts?: StoredCustomFont[];
   onFidelityReport?: (report: SlidesExportFidelityReport) => void;
 }
 
@@ -40,6 +42,7 @@ export function useSlidesFileIO({
   discardNonce,
   activeSlideIndex,
   canvasRef,
+  customFonts,
   onFidelityReport,
 }: UseSlidesFileIOParams) {
   const {
@@ -218,6 +221,11 @@ export function useSlidesFileIO({
         } else if (format === 'pdf') {
           const bytes = await deckToPdfBytes(d.deck, {
             includeHiddenSlides: opts?.includeHiddenSlides ?? false,
+            customFonts: customFonts?.map((f) => ({
+              family: f.family,
+              format: f.format,
+              bytes: f.bytes,
+            })),
           });
           if (destination === 'vault') {
             await createFileFromBytes(`${baseName}.pdf`, 'pdf', bytes);
@@ -261,7 +269,7 @@ export function useSlidesFileIO({
         pushToast(err instanceof Error ? err.message : 'Export failed.', 'error');
       }
     },
-    [activeSlideIndex, canvasRef, createFileFromBytes, fileId, onFidelityReport, pushToast],
+    [activeSlideIndex, canvasRef, createFileFromBytes, customFonts, fileId, onFidelityReport, pushToast],
   );
 
   return {

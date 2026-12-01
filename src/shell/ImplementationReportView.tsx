@@ -122,6 +122,16 @@ const SLIDES_PHASES: ReportPhase[] = [
       'Presenter-only interactive hyperlinks (strict http:/https:/mailto: allowlist & internal slide jumps) and lazy-loaded Find & Replace dialog (Ctrl+F / Ctrl+H) with formatting-preserving Replace & Replace All.',
     ],
   },
+  {
+    id: 'Stage 3',
+    title: 'Slides Offline Typography, Font Manager & PDF TrueType Embedding',
+    status: 'Complete',
+    highlights: [
+      'Unified offline font registry (slidesFonts.ts) pairing bundled SIL OFL 1.1 fonts (Carlito, Caladea, Liberation Sans/Serif/Mono) with render-only Office metric substitution (Calibri, Cambria, Arial, Times New Roman, Courier New) while preserving canonical PPTX names.',
+      'Searchable SlidesFontPicker in Ribbon and Inspector (Document, Recent, Custom, Office/Offline, and System groups with live previews and focus preservation) plus lazy-loaded Manage & Replace Fonts dialog with deck audit, missing-font alerts, and undoable whole-deck replacement.',
+      'Local-only custom font uploads (.ttf, .otf, .woff2 up to 5 MB, magic-byte validated and persisted in IndexedDB) plus real TrueType/custom font embedding in PDF export via lazy @pdf-lib/fontkit.',
+    ],
+  },
 ];
 
 const SUITE_MODULES = [
@@ -134,8 +144,8 @@ const SUITE_MODULES = [
     details: 'Multi-sheet grid with 40+ Excel formula functions, sorting/filtering, CSV/XLSX import & export via SheetJS, and cell formatting.',
   },
   {
-    name: 'Slides (.pptx) — Stages 1 & 2 Complete',
-    details: 'Multi-select Konva studio with multi-run rich text editing, Find & Replace, PPTX/PDF/SVG fidelity export, verified atomic saves, Layers panel, Slide Sorter & Outline views, and Presenter mode.',
+    name: 'Slides (.pptx) — Stages 1–3 Complete',
+    details: 'Multi-select Konva studio with multi-run rich text editing, offline metric-compatible typography & local custom fonts, Find & Replace, PPTX/PDF/SVG fidelity export, verified atomic saves, Layers panel, Slide Sorter & Outline views, and Presenter mode.',
   },
   {
     name: 'Offline Vault & PWA',
@@ -249,7 +259,7 @@ export const ImplementationReportView: React.FC = () => (
       <div className="flex items-center gap-2">
         <Sparkles className="h-4.5 w-4.5 text-orange-600 dark:text-orange-400" />
         <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-          Slides Editing Roadmap (Phase S0 + Stages 1–2)
+          Slides Editing Roadmap (Phase S0 + Stages 1–3)
         </h2>
       </div>
       <div className="space-y-3">

@@ -5,7 +5,21 @@ import type {SlidesCanvasHandle} from './SlidesCanvas';
 import type {SlidesContextMenuState} from './SlidesContextMenu';
 import type {SlidesConfirmSpec} from './SlidesDialogs';
 import type {SelectionScreenRect} from './SlidesFloatingToolbar';
-import {SlidesShell, type SlidesRichTextControls} from './SlidesShell';
+import {
+  SlidesShell,
+  type SlidesFontControls,
+  type SlidesRichTextControls,
+} from './SlidesShell';
+import {
+  deleteCustomFont,
+  loadRecentSlideFonts,
+  loadStoredCustomFonts,
+  recordRecentSlideFont,
+  registerCustomFontsInDocument,
+  saveCustomFont,
+  type StoredCustomFont,
+} from './slidesCustomFonts';
+import {collectDeckFonts} from './slidesFonts';
 import {createBlankDeck, createSlideUid, getSlideTheme} from './slidesPure';
 import {extractRunFormatAtOffset, type RunStylePatch} from './slidesRichText';
 import {buildSlidesContextMenuItems} from './slidesShellHelpers';
@@ -61,6 +75,25 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
     open: false,
     startIndex: 0,
   });
+  const [customFonts, setCustomFonts] = useState<StoredCustomFont[]>([]);
+  const [recentFonts, setRecentFonts] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const [stored, recent] = await Promise.all([
+        loadStoredCustomFonts(),
+        loadRecentSlideFonts(),
+      ]);
+      if (cancelled) return;
+      setCustomFonts(stored);
+      setRecentFonts(recent);
+      await registerCustomFontsInDocument(stored);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const deck: PresentationDeck = doc?.deck ?? FALLBACK_DECK;
   const selection = doc?.selection ?? [];
@@ -108,6 +141,7 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
     discardNonce: tab.discardNonce,
     activeSlideIndex,
     canvasRef,
+    customFonts,
     onFidelityReport: handleFidelityReport,
   });
 
@@ -238,6 +272,59 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
     };
   }, [actions, activeRichFormat, editingTextId, primarySelected, richSelection]);
 
+  const customFontFamilies = useMemo(() => customFonts.map((f) => f.family), [customFonts]);
+  const deckFontNames = useMemo(
+    () => collectDeckFonts(deck, customFontFamilies).map((f) => f.family),
+    [customFontFamilies, deck],
+  );
+
+  const handleRecordRecentFont = useCallback((family: string) => {
+    void recordRecentSlideFont(family).then((next) => setRecentFonts(next));
+  }, []);
+
+  const handleUploadCustomFont = useCallback(
+    async (fileName: string, bytes: Uint8Array, familyOverride?: string) => {
+      const res = await saveCustomFont(fileName, bytes, familyOverride);
+      if (!res.ok) return {ok: false, error: res.error};
+      setCustomFonts(res.allFonts);
+      pushToast(`Installed local font "${res.font.family}"`, 'success');
+      return {ok: true, family: res.font.family};
+    },
+    [pushToast],
+  );
+
+  const handleDeleteCustomFont = useCallback(
+    async (id: string) => {
+      const next = await deleteCustomFont(id);
+      setCustomFonts(next);
+      pushToast('Removed local custom font', 'info');
+    },
+    [pushToast],
+  );
+
+  const fontControls = useMemo<SlidesFontControls>(
+    () => ({
+      deckFonts: deckFontNames,
+      recentFonts,
+      customFonts,
+      customFontFamilies,
+      onRecordRecentFont: handleRecordRecentFont,
+      onReplaceDeckFont: actions.handleReplaceDeckFont,
+      onUploadCustomFont: handleUploadCustomFont,
+      onDeleteCustomFont: handleDeleteCustomFont,
+    }),
+    [
+      actions.handleReplaceDeckFont,
+      customFontFamilies,
+      customFonts,
+      deckFontNames,
+      handleDeleteCustomFont,
+      handleRecordRecentFont,
+      handleUploadCustomFont,
+      recentFonts,
+    ],
+  );
+
   // View-mode navigation shortcuts (Arrow / PageUp / PageDown / F5)
   useEffect(() => {
     if (isEditing || presenting.open || openDialog || confirmSpec) return;
@@ -360,6 +447,7 @@ const SlidesModule: React.FC<OfficeModuleProps> = ({
       hiddenSlideCount={hiddenSlideCount}
       ribbonTab={ribbonTab}
       richText={richTextControls}
+      fontControls={fontControls}
       selectionRect={selectionRect}
       contextMenu={contextMenu}
       contextMenuItems={contextMenuItems}

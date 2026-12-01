@@ -9,6 +9,8 @@ import {
   Subscript,
   Superscript,
 } from 'lucide-react';
+import {SlidesFontPicker} from '../SlidesFontPicker';
+import {getSlideFontStatus} from '../slidesFonts';
 import {sanitizeSlideLinkUrl} from '../slidesMigrate';
 import {getSlideTheme} from '../slidesPure';
 import {textToParagraphs, type RunStylePatch} from '../slidesRichText';
@@ -36,10 +38,15 @@ interface TextPropertiesSectionProps {
   disabled: boolean;
   editingText?: boolean;
   richSelection?: RichTextSelectionRange | null;
+  deckFonts?: readonly string[];
+  recentFonts?: readonly string[];
+  customFonts?: readonly string[];
   onUpdate: (patch: Partial<SlideElement>) => void;
   onFormatTextRange?: (patch: RunStylePatch) => void;
   onClearTextFormatting?: () => void;
   onChangeTextIndent?: (delta: number) => void;
+  onRecordRecentFont?: (family: string) => void;
+  onOpenFontsDialog?: () => void;
 }
 
 export const TextPropertiesSection: React.FC<TextPropertiesSectionProps> = ({
@@ -50,10 +57,15 @@ export const TextPropertiesSection: React.FC<TextPropertiesSectionProps> = ({
   disabled,
   editingText = false,
   richSelection = null,
+  deckFonts = [],
+  recentFonts = [],
+  customFonts = [],
   onUpdate,
   onFormatTextRange,
   onClearTextFormatting,
   onChangeTextIndent,
+  onRecordRecentFont,
+  onOpenFontsDialog,
 }) => {
   const dims = getSlideDimensions(aspectRatio);
   const theme = getSlideTheme(themeId);
@@ -167,6 +179,39 @@ export const TextPropertiesSection: React.FC<TextPropertiesSectionProps> = ({
           }}
           className="w-full rounded-md border border-slate-300 bg-white p-2 text-xs dark:border-slate-700 dark:bg-slate-950"
         />
+      </div>
+
+      {/* Font Family & Status */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <label className="text-[10px] font-medium text-slate-500">Font Family</label>
+          {onOpenFontsDialog && !disabled && (
+            <button
+              type="button"
+              onClick={onOpenFontsDialog}
+              className="text-[10px] font-semibold text-orange-600 hover:underline dark:text-orange-400"
+            >
+              Manage Fonts
+            </button>
+          )}
+        </div>
+        <SlidesFontPicker
+          value={element.fontFamily}
+          disabled={disabled}
+          deckFonts={deckFonts}
+          recentFonts={recentFonts}
+          customFonts={customFonts}
+          widthClass="w-full"
+          ariaLabel="Inspector font family"
+          onChange={(family) => {
+            onRecordRecentFont?.(family);
+            applyCharStyle({fontFamily: family}, {fontFamily: family});
+          }}
+          onOpenFontsDialog={onOpenFontsDialog}
+        />
+        <div className="flex items-center justify-between text-[10px] text-slate-400">
+          <span>{getSlideFontStatus(element.fontFamily, customFonts).badge}</span>
+        </div>
       </div>
 
       {/* Typography Details: Line Height, Letter Spacing */}

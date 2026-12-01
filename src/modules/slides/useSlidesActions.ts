@@ -46,6 +46,7 @@ import {
   type DeckTextMatch,
   type RunStylePatch,
 } from './slidesRichText';
+import {replaceDeckFont} from './slidesFonts';
 import {getSlideDimensions} from './slidesTextFit';
 import type {
   RichTextSelectionRange,
@@ -332,6 +333,28 @@ export function useSlidesActions({
         );
       }
       return replacedCount;
+    },
+    [fileId, getLiveDoc, modeRef, pushToast],
+  );
+
+  const handleReplaceDeckFont = useCallback(
+    (fromFont: string, toFont: string): number => {
+      const d = getLiveDoc();
+      if (!d || modeRef.current !== 'edit') return 0;
+      const {slides: nextSlides, updatedCount} = replaceDeckFont(d.deck.slides, fromFont, toFont);
+      if (updatedCount > 0) {
+        useSlidesStore.getState().dispatch(fileId, {
+          type: 'replaceSlides',
+          slides: nextSlides,
+          activeSlideId: d.deck.activeSlideId,
+          label: `Replace font ${fromFont} → ${toFont}`,
+        });
+        pushToast(
+          `Replaced "${fromFont}" with "${toFont}" (${updatedCount} updated)`,
+          'success',
+        );
+      }
+      return updatedCount;
     },
     [fileId, getLiveDoc, modeRef, pushToast],
   );
@@ -893,6 +916,7 @@ export function useSlidesActions({
         case 'slides.dialog.templates': ensureEdit(); setOpenDialog('templates'); break;
         case 'slides.dialog.outline': ensureEdit(); setOpenDialog('outline'); break;
         case 'slides.dialog.master': ensureEdit(); setOpenDialog('master'); break;
+        case 'slides.dialog.fonts': ensureEdit(); setOpenDialog('fonts'); break;
         case 'slides.dialog.export': setOpenDialog('export'); break;
         case 'slides.action.save': void persistDeck(false); break;
         case 'slides.action.replay-coach':
@@ -944,6 +968,7 @@ export function useSlidesActions({
     handleSelectDeckMatch,
     handleReplaceDeckMatch,
     handleReplaceAllDeckMatches,
+    handleReplaceDeckFont,
     handleAppendElement,
     handleAddText,
     handleAddShape,

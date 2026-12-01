@@ -194,11 +194,11 @@ export const SlidesDialogs: React.FC<SlidesDialogsProps> = ({
     );
   }
 
-  if (!openDialog || openDialog === 'find-replace') return null;
+  if (!openDialog || openDialog === 'find-replace' || openDialog === 'fonts') return null;
 
   const previewSlideCount = parseOutlineToSlides(outlineText).length;
 
-  const titleMap: Record<Exclude<SlideDialogKind, null | 'find-replace'>, string> = {
+  const titleMap: Record<Exclude<SlideDialogKind, null | 'find-replace' | 'fonts'>, string> = {
     templates: 'Presentation Templates',
     outline: 'Outline to Slides Generator',
     chart: 'Insert Data Chart',

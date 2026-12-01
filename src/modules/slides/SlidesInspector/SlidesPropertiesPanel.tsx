@@ -34,9 +34,14 @@ export interface SlidesPropertiesPanelProps {
   readOnly?: boolean;
   editingText?: boolean;
   richSelection?: RichTextSelectionRange | null;
+  deckFonts?: readonly string[];
+  recentFonts?: readonly string[];
+  customFonts?: readonly string[];
   onFormatTextRange?: (patch: RunStylePatch) => void;
   onClearTextFormatting?: () => void;
   onChangeTextIndent?: (delta: number) => void;
+  onRecordRecentFont?: (family: string) => void;
+  onOpenFontsDialog?: () => void;
   onUpdateElement: (id: string, patch: Partial<SlideElement>) => void;
   onDeleteElements: (ids: string[]) => void;
   onLayerAction: (dir: LayerDirection) => void;
@@ -61,9 +66,14 @@ export const SlidesPropertiesPanel: React.FC<SlidesPropertiesPanelProps> = ({
   readOnly = false,
   editingText = false,
   richSelection = null,
+  deckFonts = [],
+  recentFonts = [],
+  customFonts = [],
   onFormatTextRange,
   onClearTextFormatting,
   onChangeTextIndent,
+  onRecordRecentFont,
+  onOpenFontsDialog,
   onUpdateElement,
   onDeleteElements,
   onLayerAction,
@@ -322,10 +332,15 @@ export const SlidesPropertiesPanel: React.FC<SlidesPropertiesPanelProps> = ({
           disabled={disabled}
           editingText={editingText}
           richSelection={richSelection}
+          deckFonts={deckFonts}
+          recentFonts={recentFonts}
+          customFonts={customFonts}
           onUpdate={(patch) => onUpdateElement(single.id, patch)}
           onFormatTextRange={onFormatTextRange}
           onClearTextFormatting={onClearTextFormatting}
           onChangeTextIndent={onChangeTextIndent}
+          onRecordRecentFont={onRecordRecentFont}
+          onOpenFontsDialog={onOpenFontsDialog}
         />
       )}
 
